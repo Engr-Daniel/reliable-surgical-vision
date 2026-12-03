@@ -1,0 +1,16 @@
+# Modelling track (M1–M6) on your own computer (Windows, macOS or Linux) or Colab.
+# Python 3.10+. Also needs ffmpeg on PATH (ffmpeg.org; Windows: winget install ffmpeg).
+#   python -m venv .venv
+#   .venv/Scripts/pip install -r requirements-ml.txt        (Windows)
+#   .venv/bin/pip install -r requirements-ml.txt            (macOS/Linux)
+# Colab already has all of these; nothing to install there.
+# CPU-only PyTorch is enough on your computer (training happens on Colab's GPU).
+numpy>=2.0
+pandas>=2.2
+scipy>=1.13
+scikit-learn>=1.5
+opencv-python-headless>=4.10
+matplotlib>=3.9
+pytest>=8.0
+torch>=2.4      # tested with 2.15.0
+torchvision>=0.19   # tested with 0.29.2

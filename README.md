@@ -76,6 +76,23 @@ The media pipeline (real RTP/H.264 streaming through a seeded network-impairment
 
 ---
 
+## Modelling track: what this project demonstrates
+
+The study needs trained online phase-recognition models and evidence about how they fail, so the project includes a hands-on modelling track, built and explained module by module ([docs/modules](docs/modules/)):
+
+| Skill | Where it is shown | Status |
+|---|---|---|
+| Working with surgical **video** at scale: frame-accurate sampling, label alignment, storage for a 184k-frame dataset, leakage-free splits | [M1 video data engineering](docs/modules/M1-video-data-engineering.md) · `src/data/` | **Built and tested**; runs when Cholec80 access arrives |
+| **Training** an image backbone with transfer learning on a free GPU (mixed precision, class balancing, resumable checkpoints) | M2 | Next |
+| **Implementing a published architecture** from scratch: causal multi-stage TCN, reproducing reported Cholec80 numbers | M3 | Planned |
+| **Tuning and optimisation**: Optuna, ablations, ONNX export, INT8 quantisation, real-time latency, and calibration after quantisation | M4 | Planned |
+| **Inside the black box**: Grad-CAM, layer-wise representation drift under network damage, linear probes, error propagation through temporal layers | M5 | Planned |
+| **Robust training** and honest trade-offs (accuracy vs calibration) | M6 | Planned |
+
+Each module includes "check your understanding" questions and exercises. The author records what he observed and decided, in his own words, in the [decision log](docs/modules/decision-log.md).
+
+---
+
 ## Repository guide
 
 | Path | What's there |
@@ -89,7 +106,8 @@ The media pipeline (real RTP/H.264 streaming through a seeded network-impairment
 | [`figures/`](figures/) | Programme figures and the script that generates them |
 | [`task-completion-report/`](task-completion-report/) | Formal closure record for every completed task |
 | [`phase-task-files/`](phase-task-files/) | Task specifications |
-| [`src/`](src/) · [`tests/`](tests/) | Pipeline (network emulation, RTP streaming, display clock), monitor features, statistics and conformal code; 38 tests |
+| [`src/`](src/) · [`tests/`](tests/) | Pipeline (network emulation, RTP streaming, display clock), video data engineering, monitor features, statistics and conformal code; 52 tests |
+| [`docs/modules/`](docs/modules/) · [`notebooks/`](notebooks/) | Modelling track: module explainers, decision log, Colab notebooks |
 | [`experiments/pilots/`](experiments/pilots/) | Validation pilots (synthetic data only so far) |
 
 Programme files: [`EXECUTION_BRIEF.md`](EXECUTION_BRIEF.md) (standards), [`ROADMAP.md`](ROADMAP.md), [`TASK.md`](TASK.md) (active tasks), [`RESEARCH_LOG.md`](RESEARCH_LOG.md) (dated decisions), [`MEMORY.md`](MEMORY.md) (durable context), [`AGENT.md`](AGENT.md) (rules for AI-assisted sessions).

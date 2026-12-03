@@ -258,3 +258,19 @@ Without RTX, each frame with a lost packet stalls the jitter buffer for up to 10
 
 ### Environment
 The sandbox lacks `sch_netem`, hence the user-space relay. PyGObject needs a clean venv (the distro `gi` shadows it); dependencies are pinned in `requirements.txt`.
+
+## 2026-12-03 — Modelling track started (M0, M1)
+
+### Why
+The repository must also demonstrate hands-on AI-engineering competence (video data, models, internals, tuning, optimisation). A modelling track was added in which each module serves the pre-registered study and is explained so the author can defend every decision; the author records his own observations in `docs/modules/decision-log.md`.
+
+### Compute decision
+The author has a CPU machine and free Colab (T4, sessions up to ~12 h, disconnects). Two-stage training: backbone fine-tuning and feature export on Colab; the temporal model, tuning and analysis on saved features on CPU. Everything on Colab checkpoints to Drive and resumes.
+
+### M1 findings
+- ffmpeg's `fps=1` filter returns frames 12, 37, 62, … on a clean 25 fps video, half a second from the annotated frames 0, 25, 50. Frames are therefore selected by frame number (`select=not(mod(n,25))`), and labels attach by frame number. A test documents this.
+- Storage: FramePack (two files per video) instead of ~184k JPEGs, because Drive's per-file overhead dominates. Estimated ≈ 4 GB at 448×252, JPEG q90.
+- Annotation/video length mismatches are recorded, not padded.
+
+### Status
+M1 is code-complete and tested (14 data tests; 52 in total). It runs on real data once Cholec80 access is approved; **the author still needs to request Cholec80.**

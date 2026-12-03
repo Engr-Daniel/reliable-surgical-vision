@@ -1,0 +1,33 @@
+# Modelling Track — Modules
+
+The pre-registered study needs trained online phase-recognition models, features from inside them, and evidence about how they fail. This track builds those, one module at a time. Each module also demonstrates a core AI-engineering skill, and each comes with:
+
+- **code** in `src/` with tests that run on a CPU in seconds (synthetic data, no clinical data needed);
+- a **Colab notebook** in `notebooks/` when a GPU is needed;
+- an **explainer** here: what was built, why each design choice was made, what to look at in the results, and questions to check your understanding;
+- **"Your turn" exercises**, small changes you make yourself and record in the [decision log](decision-log.md).
+
+## Compute plan (free tier)
+| Where | What runs there | Why |
+|---|---|---|
+| **Your computer (CPU)** | M1 frame extraction · M3 temporal model training · M4 tuning of the temporal model, CPU latency and INT8 benchmarks · M5 analyses on saved features | Needs no GPU once per-frame features exist. No session limits |
+| **Colab free (T4 GPU)** | M2 backbone fine-tuning and feature extraction · Grad-CAM in M5 | The only GPU-heavy steps. All runs checkpoint to Drive and resume after disconnects |
+| Kaggle notebooks (backup) | Same as Colab | Weekly GPU quota, more predictable than Colab free |
+
+The key design decision is to **train in two stages**. Stage 1 fine-tunes an image backbone on single frames (GPU), then saves one 2048-number feature vector per second of video, about 0.75 GB for all of Cholec80 in float16. Stage 2 trains the causal temporal model on those features, which runs comfortably on a CPU. This is how TeCNO itself is trained. It also makes the whole temporal side of the project (training, tuning, ablations, analysis) runnable on your own machine.
+
+## Modules
+| # | Module | Builds | Demonstrates | Needs | Status |
+|---|---|---|---|---|---|
+| M0 | Foundations | Environments, repo layout, testing on synthetic data, resumable Colab pattern | Reproducible ML engineering | — | **Done** |
+| M1 | [Video data engineering](M1-video-data-engineering.md) | Frame-accurate 1-fps extraction, label alignment, FramePack storage, datasets, dataset card | Working with video at scale; data integrity; leakage control | CPU | **Code done**; runs when Cholec80 arrives |
+| M2 | Image backbone (stage 1) | ResNet-50 fine-tuning (phase + tool multi-task), mixed precision, class balancing, augmentation, early stopping; feature export | Transfer learning; GPU training under constraints | Colab T4 | Next |
+| M3 | Causal temporal model (stage 2) | Own causal multi-stage TCN (TeCNO-style), written from scratch; reproduce published Cholec80 numbers | Sequence modelling; reading and re-implementing papers | CPU | Planned |
+| M4 | Tuning and optimisation | Optuna on validation videos; ablations (receptive field, stages, loss); ONNX export; INT8 quantisation; latency against a real-time budget; does quantisation hurt calibration? | Hyperparameter search; deployment optimisation | CPU (+ Colab) | Planned |
+| M5 | Inside the black box | Grad-CAM on clean vs network-damaged frames; layer-wise representation drift (CKA); linear probes; how a frozen frame propagates through dilated temporal layers | Interpretability; mechanistic analysis (feeds RQ3) | CPU + Colab | Planned |
+| M6 | Robustness (exploratory) | Fine-tuning with decoder-damage augmentation; accuracy vs calibration trade-off | Robust training; honest reporting | Colab | Planned |
+
+## Rules that keep the science clean
+- Tuning, early stopping and every design choice use **Cholec80 videos 1–40 only** (train 1–32, validation 33–40). Test videos 41–80 are touched once, by the pre-registered analysis.
+- Exploratory work (M5, M6) is labelled exploratory. It never feeds back into pre-registered choices without an amendment.
+- Every number in a README or report traces back to a script and a saved artefact.
