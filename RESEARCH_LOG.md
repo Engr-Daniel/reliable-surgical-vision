@@ -310,3 +310,11 @@ M1 is code-complete and tested (13 data tests; 51 in total). It runs on real dat
 - Synthetic demo (no clinical data): the second stage damps 5–30 s freezes almost completely; 120 s freezes change 1.4 % of output predictions during the freeze. After a freeze ends, disturbances recur about 128 and 256 s later, when the dilated taps re-read the frozen stretch; recovery takes 109–175 s on average. Effective receptive field: 90 % of input-gradient mass within 332 s of the 1,021 s theoretical field. Figure 7.
 - All M5 analyses are exploratory and restricted to videos 33–40.
 - Tests: 8 new, 79 in total.
+
+## 2026-12-03 — M6 robustness fine-tuning built (exploratory); modelling-track code complete
+
+- `src/models/robust.py`: damage augmentation (JPEG, blur, concealment bands from the real previous second; noise excluded from training and kept as a transfer test) and an AugMix-style Jensen-Shannon consistency loss over paired clean/damaged views. Both views share crop, rotation and colour parameters, so the loss targets damage only (tested).
+- Trainer: `init_from` (fine-tune from M2; skips the useless ImageNet download), `damage_p`, `consistency_weight`; paired views go through one forward pass; resume still works (tested).
+- `src/evaluation/robustness.py`: the same 400 validation frames scored clean and at 4 severities per damage type; accuracy, macro-F1, pooled PSNR, ECE, NLL, overconfidence (confidence − accuracy) and prediction flips; per-condition comparison between models.
+- Robust models are exploratory and are not the pre-registered model.
+- The modelling track's code is complete: M0–M6, 83 tests, all on synthetic data. A running order for when Cholec80 arrives is in `docs/modules/README.md`.

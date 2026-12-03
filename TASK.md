@@ -113,4 +113,6 @@ Compute: author's CPU machine + free Colab T4 (two-stage training: backbone on G
 - [ ] M4 on real data: search, ablations, INT8 calibration check, cross-fitted features. Needs M2 features.
 - [x] M5 Inside the black box (exploratory, validation videos only): Grad-CAM with randomisation sanity check and attention shift; controlled damage (jpeg, blur, concealment, noise control); layer-wise linear CKA drift; grouped linear probes with control tasks (phase, "is damaged"); freeze propagation and effective receptive field; synthetic demo + Figure 7; notebook for real data; 8 tests.
 - [ ] M5 on real data (notebook). Needs M2/M3 outputs.
-- [ ] M6 Robustness fine-tuning (exploratory).
+- [x] M6 Robustness fine-tuning (exploratory): damage augmentation with real previous-frame concealment, AugMix-style JSD consistency over paired views with shared geometry, `init_from` fine-tuning, robustness grid (accuracy, macro-F1, ECE, NLL, overconfidence, flips; noise as transfer test), Colab notebook; 4 tests.
+- [ ] M6 on real data. Needs M2.
+- Modelling track code complete (M0–M6, 83 tests). Running order with data: `docs/modules/README.md`.

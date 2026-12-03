@@ -25,7 +25,21 @@ The key design decision is to **train in two stages**. Stage 1 fine-tunes an ima
 | M3 | [Causal temporal model (stage 2)](M3-causal-temporal-model.md) | Own causal multi-stage TCN (TeCNO-style), written from scratch; reproduce published Cholec80 numbers | Sequence modelling; reading and re-implementing papers | CPU | **Code done**; streaming inference; reproduction when data arrives |
 | M4 | [Tuning and optimisation](M4-tuning-and-optimisation.md) | Optuna scored by inner CV on videos 1–32 (33–40 held out); ablations (receptive field, stages, loss); ONNX export; INT8 quantisation; latency against a real-time budget; does quantisation hurt calibration? | Hyperparameter search; deployment optimisation | CPU (+ Colab) | **Code done**; latency measured; tuning when data arrives |
 | M5 | [Inside the black box](M5-inside-the-black-box.md) | Grad-CAM on clean vs network-damaged frames; layer-wise representation drift (CKA); linear probes; how a frozen frame propagates through dilated temporal layers | Interpretability; mechanistic analysis (feeds RQ3) | CPU + Colab | **Code done**; synthetic demo; notebook for real data |
-| M6 | Robustness (exploratory) | Fine-tuning with decoder-damage augmentation; accuracy vs calibration trade-off | Robust training; honest reporting | Colab | Next |
+| M6 | [Robustness (exploratory)](M6-robustness.md) | Fine-tuning from M2 with damage augmentation, and with an AugMix-style consistency loss over paired clean/damaged views; robustness grid with calibration under damage | Robust training; honest reporting of trade-offs | Colab | **Code done**; runs when data arrives |
+
+## Running order when Cholec80 arrives
+All code is written and tested on synthetic data. With the dataset, the track runs in this order (GPU times are estimates; the notebooks measure them):
+
+| Step | Where | What | Output |
+|---|---|---|---|
+| 1 | Your computer or Colab | M1: extract FramePacks, dataset card | `frames/` (~4 GB) on Drive |
+| 2 | Colab T4 (~1–2 h) | M2: sanity checks, AMP benchmark, train backbone, export features | `m2/<run>/best.pt`, `features/<run>/` (~0.75 GB) |
+| 3 | Your computer | M3: train temporal model (default and TeCNO preset, 3 seeds) | `m3/…/best.pt`, predictions for 1–40 |
+| 4 | Your computer | M4: Optuna search, ablations, ONNX + INT8 check, latency | frozen configuration + deployed precision |
+| 5 | Colab (optional, ~4× step 2) | M4 §8: cross-fitted backbones | cost of in-sample features |
+| 6 | Colab or your computer | M5: interpretability on 33–40 | CKA, probes, Grad-CAM, freeze response |
+| 7 | Colab T4 | M6: robustness fine-tuning (exploratory) | robustness grid |
+| 8 | — | Record frozen choices in the pre-registration amendment log | then, and only then, the test set |
 
 ## Rules that keep the science clean
 - Tuning, early stopping and every design choice use **Cholec80 videos 1–40 only** (train 1–32, validation 33–40). Test videos 41–80 are touched once, by the pre-registered analysis.

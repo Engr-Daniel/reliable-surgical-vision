@@ -428,9 +428,101 @@ plt.plot(np.cumsum(erf)); plt.xlabel('lag (s)'); plt.ylabel('cumulative gradient
 ]
 
 
+M6 = [
+    md("""
+# M6 — Robustness fine-tuning (exploratory) on a Colab T4
+
+Explainer: `docs/modules/M6-robustness.md`. **Exploratory:** the robust models are *not* the model of the pre-registered study, and everything here uses validation videos 33–40 only.
+
+Starts from the M2 backbone and fine-tunes it twice: (A) damage augmentation only, (B) damage augmentation + consistency loss. Then scores the M2 model, A and B on the same grid of damage types and severities.
+"""),
+    code("""
+!nvidia-smi --query-gpu=name,memory.total --format=csv
+from google.colab import drive
+drive.mount('/content/drive')
+import os, sys, json
+RSV = '/content/drive/MyDrive/rsv'; RUN = 'r50_run1'; FRAMES = '/content/frames'
+M2_BEST = f'{RSV}/m2/{RUN}/best.pt'; OUT = f'{RSV}/m6'; os.makedirs(OUT, exist_ok=True)
+!rm -rf /content/rsv && git clone -q -b p2-modelling-track https://github.com/Engr-Daniel/reliable-surgical-vision.git /content/rsv
+sys.path.insert(0, '/content/rsv'); os.chdir('/content/rsv')
+!mkdir -p $FRAMES && rsync -a $RSV/frames/ $FRAMES/
+"""),
+    md("""
+## 1. Look at the training views
+Clean and damaged views of the same frames, with identical crop and colour augmentation: the only difference is the damage.
+"""),
+    code("""
+import numpy as np, torch, matplotlib.pyplot as plt, pandas as pd
+from src.models.robust import DamageFrameDataset
+from src.models.transforms import denormalise
+ds = DamageFrameDataset(FRAMES, list(range(1, 33)), (224, 400), paired=True)
+fig, ax = plt.subplots(2, 4, figsize=(20, 6))
+for j, i in enumerate(np.random.default_rng(1).choice(len(ds), 4, replace=False)):
+    it = ds[int(i)]
+    ax[0, j].imshow(denormalise(it['image'])); ax[0, j].set_title('clean view')
+    ax[1, j].imshow(denormalise(it['image_damaged'])); ax[1, j].set_title(f"damaged view (severity {it['severity']})")
+for a in ax.flat: a.axis('off')
+plt.show()
+"""),
+    md("""
+## 2. Fine-tune: (A) augmentation only, (B) augmentation + consistency
+Both: 4 epochs from the M2 weights, trunk LR 3e-5, short warm-up, resumable as in M2. Model B sees every frame twice (clean and damaged), so it uses batches of 32 pairs (64 images) and its epochs take about twice as long.
+"""),
+    code("""
+from src.models.train_backbone import Config, Trainer
+common = dict(init_from=M2_BEST, epochs=4, lr=3e-5, warmup_steps=200, patience=4, num_workers=2)
+runs = {'A_augment': Config(**common, damage_p=0.5),
+        'B_augment_consistency': Config(**common, damage_p=0.5, consistency_weight=1.0, batch_size=32)}
+for name, cfg in runs.items():
+    tr = Trainer(cfg, FRAMES, f'{OUT}/{name}')
+    print(name, 'resumed' if tr.try_resume() else 'fresh start')
+    tr.fit(log_every=200)
+"""),
+    md("""
+## 3. Score all three models on the damage grid (validation videos 33–40)
+400 frames (50 per video), each damage type at severities 1–4, plus clean.
+"""),
+    code("""
+from src.models.backbone import PhaseToolNet
+from src.evaluation.robustness import evaluate_grid, compare
+def load(path):
+    ck = torch.load(path, map_location='cpu', weights_only=False)
+    m = PhaseToolNet(ck['config']['arch'], pretrained=False); m.load_state_dict(ck['model']); return m
+models = {'M2 (clean-trained)': load(M2_BEST), 'A augment': load(f'{OUT}/A_augment/best.pt'),
+          'B augment+consistency': load(f'{OUT}/B_augment_consistency/best.pt')}
+grid = evaluate_grid(models, FRAMES, list(range(33, 41)))
+grid.to_csv(f'{OUT}/robustness_grid.csv', index=False)
+grid[grid.kind == 'clean']
+"""),
+    code("""
+fig, ax = plt.subplots(2, 4, figsize=(20, 8), sharex=True)
+for j, kind in enumerate(['jpeg', 'blur', 'conceal', 'noise']):
+    for name in models:
+        g = grid[(grid.model == name) & ((grid.kind == kind) | (grid.kind == 'clean'))].sort_values('severity')
+        ax[0, j].plot(g.severity, g.accuracy, 'o-', label=name)
+        ax[1, j].plot(g.severity, g.overconfidence, 'o-', label=name)
+    ax[0, j].set_title(kind + (' (not a training damage: transfer test)' if kind == 'noise' else ''))
+    ax[1, j].axhline(0, color='grey', lw=0.8); ax[1, j].set_xlabel('severity')
+ax[0, 0].set_ylabel('accuracy'); ax[1, 0].set_ylabel('overconfidence (conf - acc)'); ax[0, 0].legend()
+plt.tight_layout(); plt.savefig(f'{OUT}/robustness_curves.png', dpi=110); plt.show()
+for other in ['A augment', 'B augment+consistency']:
+    print(other, 'minus M2'); print(compare(grid, 'M2 (clean-trained)', other))
+"""),
+    md("""
+## What to write in the decision log
+- **Clean cost:** change in clean accuracy, macro-F1 and ECE of A and B versus M2.
+- **Damaged gain:** change at severity 3–4 for each damage type. Is the gain larger than the clean cost?
+- **Calibration under damage:** does consistency (B) reduce overconfidence more than augmentation alone (A)?
+- **Transfer:** noise was never a training damage. Did robustness transfer to it?
+- **For the study:** none of these models replaces the pre-registered one. If B is clearly better, it is a candidate for a *future*, separately pre-registered study.
+"""),
+]
+
+
 def main():
     for name, cells in [("M1_prepare_cholec80.ipynb", M1), ("M2_train_backbone.ipynb", M2),
-                        ("M5_inside_the_black_box.ipynb", M5)]:
+                        ("M5_inside_the_black_box.ipynb", M5),
+                        ("M6_robustness.ipynb", M6)]:
         path = os.path.join(HERE, name)
         with open(path, "w") as fh:
             json.dump(notebook(cells), fh, indent=1)

@@ -52,3 +52,26 @@ def denormalise(x: torch.Tensor) -> np.ndarray:
     m = torch.tensor(MEAN).view(3, 1, 1)
     s = torch.tensor(STD).view(3, 1, 1)
     return (x.detach().cpu() * s + m).clamp(0, 1).mul(255).byte().permute(1, 2, 0).numpy()
+
+
+def paired_train_transform(size=SIZE, hflip: float = 0.0):
+    """Train augmentation applied with the SAME random crop, rotation and colour jitter to
+    two versions of one frame (clean and damaged), so that the only difference between
+    the two views is the damage itself. Call as ``tf(a_uint8_hwc, b_uint8_hwc)``."""
+    from torchvision import tv_tensors
+
+    ops = [
+        T.RandomResizedCrop(size, scale=(0.8, 1.0), ratio=(size[1] / size[0] * 0.9, size[1] / size[0] * 1.1),
+                            antialias=True),
+        T.RandomRotation(8),
+        T.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.15, hue=0.02),
+    ]
+    if hflip > 0:
+        ops.append(T.RandomHorizontalFlip(hflip))
+    tf = T.Compose(ops + [T.ToDtype(torch.float32, scale=True), T.Normalize(MEAN, STD)])
+
+    def apply(a: np.ndarray, b: np.ndarray):
+        x, y = tf(tv_tensors.Image(_to_tensor(a)), tv_tensors.Image(_to_tensor(b)))
+        return x.as_subclass(torch.Tensor), y.as_subclass(torch.Tensor)
+
+    return apply

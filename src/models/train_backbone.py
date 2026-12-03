@@ -36,6 +36,7 @@ from ..data.datasets import FrameDataset
 from ..evaluation.crossfit import CHOLEC80_TRAIN, CHOLEC80_VAL
 from ..evaluation.phase_metrics import phase_report, tool_map
 from .backbone import PhaseToolNet
+from .robust import NETWORK_KINDS, DamageFrameDataset, jsd
 from .transforms import eval_transform, train_transform
 
 
@@ -64,6 +65,12 @@ class Config:
     hflip: float = 0.0
     eval_batch_size: int = 128
     image_size: tuple = (224, 400)  # (H, W); 16:9
+    # Module 6 (exploratory robustness fine-tuning); defaults leave M2 behaviour unchanged
+    init_from: str = ""            # start from this checkpoint's weights (e.g. the M2 best.pt)
+    damage_p: float = 0.0          # probability a training frame is damaged (plain augmentation)
+    damage_kinds: list = field(default_factory=lambda: list(NETWORK_KINDS))
+    damage_max_severity: int = 4
+    consistency_weight: float = 0.0  # > 0: paired clean/damaged views + JSD consistency loss
 
 
 # ---------------------------------------------------------------- utilities
@@ -134,9 +141,19 @@ class Trainer:
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         self.use_amp = cfg.amp and self.device.type == "cuda"
         seed_everything(cfg.seed)
-        self.train_ds = FrameDataset(frames_dir, cfg.train_vids, transform=train_transform(tuple(cfg.image_size), hflip=cfg.hflip))
+        if cfg.damage_p > 0 or cfg.consistency_weight > 0:
+            self.train_ds = DamageFrameDataset(frames_dir, cfg.train_vids, tuple(cfg.image_size), cfg.damage_p,
+                                               cfg.damage_kinds, cfg.damage_max_severity,
+                                               paired=cfg.consistency_weight > 0, hflip=cfg.hflip)
+        else:
+            self.train_ds = FrameDataset(frames_dir, cfg.train_vids,
+                                         transform=train_transform(tuple(cfg.image_size), hflip=cfg.hflip))
         self.val_ds = FrameDataset(frames_dir, cfg.val_vids, transform=eval_transform(tuple(cfg.image_size)))
-        self.model = PhaseToolNet(cfg.arch, cfg.pretrained).to(self.device)
+        # with init_from, the ImageNet download is pointless: the weights are overwritten next
+        self.model = PhaseToolNet(cfg.arch, cfg.pretrained and not cfg.init_from)
+        if cfg.init_from:
+            self.model.load_state_dict(torch.load(cfg.init_from, map_location="cpu", weights_only=False)["model"])
+        self.model = self.model.to(self.device)
         if self.device.type == "cuda":
             self.model = self.model.to(memory_format=torch.channels_last)
         w = torch.tensor(self.train_ds.class_weights(), dtype=torch.float32) if cfg.class_weighting else None
@@ -196,12 +213,22 @@ class Trainer:
 
     def train_step(self, batch) -> dict:
         self.model.train()
-        x = batch["image"].to(self.device, non_blocking=True)
+        paired = "image_damaged" in batch
+        x = batch["image"]
+        if paired:  # one forward pass over [clean views; damaged views]
+            x = torch.cat([x, batch["image_damaged"]])
+            batch = {**batch, "phase": batch["phase"].repeat(2), "tools": batch["tools"].repeat(2, 1)}
+        x = x.to(self.device, non_blocking=True)
         if self.device.type == "cuda":
             x = x.contiguous(memory_format=torch.channels_last)
         with torch.autocast(self.device.type, dtype=torch.float16, enabled=self.use_amp):
             out = self.model(x)
         loss, lp, lt = self._loss(out, batch)
+        cons = torch.zeros(())
+        if paired:
+            a, b = out["phase_logits"].chunk(2)
+            cons = jsd(a, b)
+            loss = loss + self.cfg.consistency_weight * cons
         self.opt.zero_grad(set_to_none=True)
         self.scaler.scale(loss).backward()
         self.scaler.unscale_(self.opt)  # clip true gradients, not scaled ones
@@ -209,7 +236,8 @@ class Trainer:
         self.scaler.step(self.opt)
         self.scaler.update()
         self.sched.step()
-        return {"loss": float(loss.detach()), "phase_loss": float(lp), "tool_loss": float(lt), "grad_norm": float(gnorm)}
+        return {"loss": float(loss.detach()), "phase_loss": float(lp), "tool_loss": float(lt), "grad_norm": float(gnorm),
+                "consistency": float(cons.detach())}
 
     @torch.no_grad()
     def predict(self, ds: FrameDataset, batch_size: int | None = None):
@@ -261,7 +289,7 @@ class Trainer:
             for batch in self._loader(st["epoch"], st["batch_in_epoch"]):
                 m = self.train_step(batch)
                 run.append(m)
-                n_img += len(batch["phase"])
+                n_img += len(batch["phase"]) * (2 if "image_damaged" in batch else 1)
                 st["batch_in_epoch"] += 1
                 st["global_step"] += 1
                 steps_this_call += 1
@@ -286,6 +314,7 @@ class Trainer:
                        "train_loss": round(float(np.mean([r["loss"] for r in run])), 5),
                        "train_phase_loss": round(float(np.mean([r["phase_loss"] for r in run])), 5),
                        "train_tool_loss": round(float(np.mean([r["tool_loss"] for r in run])), 5),
+                       "train_consistency": round(float(np.mean([r["consistency"] for r in run])), 5),
                        "val_nll": round(rep["val_nll"], 5), "val_frame_acc": round(rep["frame_accuracy"], 4),
                        "val_macro_f1": round(score, 4), "val_video_acc": round(rep["video_accuracy_mean"], 4),
                        "val_tool_map": round(rep["tool_map"], 4), "lr": self.sched.get_last_lr()[0],
