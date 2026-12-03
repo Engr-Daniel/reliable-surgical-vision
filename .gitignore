@@ -33,3 +33,10 @@ Thumbs.db
 # Results too large for Git
 experiments/results/*
 !experiments/results/.gitkeep
+
+# Dataset derivatives (licensed; never commit)
+*.pack
+*.pack.tmp
+*.idx.npy
+*.labels.csv
+frames/
