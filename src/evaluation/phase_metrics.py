@@ -75,3 +75,43 @@ def average_precision(y_true: np.ndarray, score: np.ndarray) -> float:
 def tool_map(y_true: np.ndarray, scores: np.ndarray) -> float:
     aps = [average_precision(y_true[:, j], scores[:, j]) for j in range(y_true.shape[1])]
     return float(np.nanmean(aps))
+
+
+# ---------------------------------------------------------------- temporal quality (M3)
+def segments(y) -> list:
+    """Run-length encode a label sequence: [(label, start, end_exclusive), ...]."""
+    y = np.asarray(y)
+    if len(y) == 0:
+        return []
+    cut = np.flatnonzero(np.diff(y)) + 1
+    starts = np.r_[0, cut]
+    ends = np.r_[cut, len(y)]
+    return [(int(y[s]), int(s), int(e)) for s, e in zip(starts, ends)]
+
+
+def edit_score(y_true, y_pred) -> float:
+    """Segmental edit score (MS-TCN): 100 * (1 - normalised Levenshtein distance between the
+    ordered segment labels). Penalises over-segmentation (flicker) that frame accuracy hides."""
+    a = [s[0] for s in segments(y_true)]
+    b = [s[0] for s in segments(y_pred)]
+    d = np.zeros((len(a) + 1, len(b) + 1), int)
+    d[:, 0] = np.arange(len(a) + 1)
+    d[0, :] = np.arange(len(b) + 1)
+    for i in range(1, len(a) + 1):
+        for j in range(1, len(b) + 1):
+            d[i, j] = min(d[i - 1, j] + 1, d[i, j - 1] + 1, d[i - 1, j - 1] + (a[i - 1] != b[j - 1]))
+    return float(100 * (1 - d[-1, -1] / max(len(a), len(b), 1)))
+
+
+def switches_per_hour(y, fps: float = 1.0) -> float:
+    """Number of predicted phase changes per hour of video (ground truth has ~6-10 per procedure)."""
+    y = np.asarray(y)
+    return float(np.count_nonzero(np.diff(y)) / (len(y) / fps / 3600)) if len(y) > 1 else 0.0
+
+
+def temporal_report(per_video: dict) -> dict:
+    r = phase_report(per_video)
+    r["edit_score_mean"] = float(np.mean([edit_score(t, p) for t, p in per_video.values()]))
+    r["pred_switches_per_hour"] = float(np.mean([switches_per_hour(p) for _, p in per_video.values()]))
+    r["true_switches_per_hour"] = float(np.mean([switches_per_hour(t) for t, _ in per_video.values()]))
+    return r

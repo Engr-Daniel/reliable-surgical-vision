@@ -1,0 +1,4 @@
+model,frame_acc,macro_f1,f1_gallbladder_dissection,f1_cleaning_coagulation,edit_score,pred_switches_per_hour,true_switches_per_hour,receptive_field_s,train_seconds_cpu,streaming_ms_per_frame,streaming_max_abs_diff
+frame classifier,0.791,0.783,0.603,0.616,3.661,663.821,20.621,1021,42.6,1.383,6.556510925292969e-07
+MS-TCN stage 1,0.976,0.975,0.96,0.975,43.141,54.983,20.621,1021,42.6,1.383,6.556510925292969e-07
+MS-TCN stage 2 (final),0.975,0.974,0.956,0.972,58.591,39.951,20.621,1021,42.6,1.383,6.556510925292969e-07

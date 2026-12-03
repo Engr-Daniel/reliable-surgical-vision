@@ -107,7 +107,8 @@ Compute: author's CPU machine + free Colab T4 (two-stage training: backbone on G
 - [x] M0 Foundations: module roadmap, decision log, `requirements-ml.txt`, notebook generator.
 - [x] M1 Video data engineering: frame-number-accurate 1-fps extraction (ffmpeg `fps=1` shown to misalign labels by 12 frames), FramePack storage, resumable extraction, zip staging, datasets, class weights, dataset card, Colab notebook; 13 tests. **Runs on real data once Cholec80 is approved.**
 - [x] M2 Image backbone: ResNet-50 phase+tool multi-task, discriminative LRs, warm-up+cosine, AMP + channels-last, exact resume (tested), early stopping on val macro-F1, feature export, metrics with both Cholec80 conventions, Colab notebook with AMP benchmark; 8 tests. **Runs on Colab once Cholec80 is approved.**
-- [ ] M3 Causal multi-stage TCN from scratch (CPU); reproduce TeCNO's Cholec80 numbers.
+- [x] M3 Causal multi-stage TCN from scratch: causal dilated residual stages, truncated-MSE smoothing loss, TeCNO preset, causality and receptive-field tests, streaming inference identical to offline (~1.4 ms/frame CPU), edit score and switch-rate metrics, synthetic demo + Figure 6; 6 tests.
+- [ ] M3 Cholec80 reproduction (3 seeds, default vs TeCNO preset) on validation videos. Needs M2 features.
 - [ ] M4 Tuning and optimisation (Optuna, ablations, ONNX, INT8, latency, calibration after quantisation).
 - [ ] M5 Inside the black box (Grad-CAM, CKA drift, probes, error propagation).
 - [ ] M6 Robustness fine-tuning (exploratory).

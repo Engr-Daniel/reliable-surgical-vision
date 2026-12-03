@@ -84,10 +84,14 @@ The study needs trained online phase-recognition models and evidence about how t
 |---|---|---|
 | Working with surgical **video** at scale: frame-accurate sampling, label alignment, storage for a 184k-frame dataset, leakage-free splits | [M1 video data engineering](docs/modules/M1-video-data-engineering.md) · `src/data/` | **Built and tested**; runs when Cholec80 access arrives |
 | **Training** an image backbone with transfer learning on a free GPU (mixed precision, class balancing, resumable checkpoints) | [M2 image backbone](docs/modules/M2-image-backbone.md) · `src/models/` | **Built and tested** (exact resume proven by a test); runs on Colab when data arrives |
-| **Implementing a published architecture** from scratch: causal multi-stage TCN, reproducing reported Cholec80 numbers | M3 | Planned |
+| **Implementing a published architecture** from scratch: causal multi-stage TCN with causality proven by tests and frame-by-frame streaming inference identical to offline | [M3 causal temporal model](docs/modules/M3-causal-temporal-model.md) · `src/models/tcn.py` | **Built and tested** on synthetic features; Cholec80 reproduction when data arrives |
 | **Tuning and optimisation**: Optuna, ablations, ONNX export, INT8 quantisation, real-time latency, and calibration after quantisation | M4 | Planned |
 | **Inside the black box**: Grad-CAM, layer-wise representation drift under network damage, linear probes, error propagation through temporal layers | M5 | Planned |
 | **Robust training** and honest trade-offs (accuracy vs calibration) | M6 | Planned |
+
+![Temporal context on synthetic features](figures/fig6-m3-temporal-context.svg)
+
+*M3 on synthetic features (no clinical data): the causal MS-TCN removes the frame classifier's flicker and separates two phases built to look alike.*
 
 Each module includes "check your understanding" questions and exercises. The author records what he observed and decided, in his own words, in the [decision log](docs/modules/decision-log.md).
 

@@ -284,3 +284,13 @@ M1 is code-complete and tested (13 data tests; 51 in total). It runs on real dat
 - Feature export: float16 (T × 2048) per video plus frame-model probabilities. Features of videos 1–32 are in-sample; M4 measures the cost against cross-fitted backbones.
 - Recorded in baseline-selection: the own implementation becomes the primary model only if it meets the reproduction target; the choice is the author's and goes in the amendment log.
 - Tests: 8 new, 59 in total. A CLI dry run (train → export) on synthetic data completes on CPU.
+
+## 2026-12-03 — M3 causal temporal model built
+
+- `src/models/tcn.py`: causal MS-TCN written from the MS-TCN and TeCNO papers (left-only padding, dilations 2^i, residual layers; later stages read only the previous stage's probabilities). 2 stages × 8 layers see 1,021 s of history.
+- Causality is tested by perturbing the future and by measuring the empirical receptive field. `StreamingMSTCN` runs the trained weights frame by frame with per-layer buffers; it matches offline output (7e-7 on the demo) at ~1.4 ms/frame on the sandbox CPU.
+- Loss: weighted CE + truncated-MSE smoothing (λ 0.15, τ 4); `TCNConfig.tecno()` drops smoothing, matching the paper's stated loss.
+- Metrics added: segmental edit score and predicted switches per hour.
+- Synthetic demo (no clinical data, features built with time-correlated noise and two look-alike phases): frame classifier 0.79 accuracy, 664 switches/h; causal MS-TCN 0.98 accuracy, 40 switches/h (truth ≈ 21), edit score 3.7 → 58.6. Figure 6. This validates the code, not Cholec80 performance.
+- Reproduction caveat recorded: TeCNO's 88.56 ± 0.27 % uses a 40/8/32 split and ± across runs.
+- Tests: 6 new, 65 in total.
