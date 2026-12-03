@@ -3,7 +3,7 @@
 #   python -m venv .venv
 #   .venv/Scripts/pip install -r requirements-ml.txt        (Windows)
 #   .venv/bin/pip install -r requirements-ml.txt            (macOS/Linux)
-# Colab already has all of these; nothing to install there.
+# Colab has the M1-M3 packages; for M4 on Colab: pip install optuna onnx onnxruntime
 # CPU-only PyTorch is enough on your computer (training happens on Colab's GPU).
 numpy>=2.0
 pandas>=2.2
@@ -14,3 +14,6 @@ matplotlib>=3.9
 pytest>=8.0
 torch>=2.4      # tested with 2.15.0
 torchvision>=0.19   # tested with 0.29.2
+optuna>=4.0       # M4 tuning; tested with 5.1.0
+onnx>=1.16        # M4 export; tested with 1.23.2
+onnxruntime>=1.18 # M4 inference + INT8; tested with 1.32.0

@@ -294,3 +294,11 @@ M1 is code-complete and tested (13 data tests; 51 in total). It runs on real dat
 - Synthetic demo (no clinical data, features built with time-correlated noise and two look-alike phases): frame classifier 0.79 accuracy, 664 switches/h; causal MS-TCN 0.98 accuracy, 40 switches/h (truth ≈ 21), edit score 3.7 → 58.6. Figure 6. This validates the code, not Cholec80 performance.
 - Reproduction caveat recorded: TeCNO's 88.56 ± 0.27 % uses a 40/8/32 split and ± across runs.
 - Tests: 6 new, 65 in total.
+
+## 2026-12-03 — M4 tuning and optimisation built
+
+- Tuning protocol: Optuna scores configurations by inner 4-fold procedure-level CV on videos 1–32; the best configuration is refitted on 1–32 and reported on 33–40, which the search never saw. Test videos untouched. Caveat recorded: inner folds see in-sample backbone features; a cross-fitted backbone recipe (Colab) measures the cost.
+- Ablations: one change at a time, 3 seeds, paired deltas against the reference.
+- Deployment: backbone and a stateful single-step TCN graph exported to ONNX and verified against PyTorch. Static INT8 (per-channel weights, QDQ, MinMax or percentile calibration on training frames). Quantisation is judged on accuracy, top-1 agreement, ECE, NLL and probability shift, because RQ1/RQ2 consume probabilities; conformal thresholds must be calibrated on the deployed precision.
+- Latency (sandbox Xeon 2.3 GHz, 2 threads, batch 1, `experiments/m4-latency/`): ResNet-50 224×400 p95 127 ms (PyTorch FP32) → 68 ms (ONNX FP32) → 29 ms (ONNX INT8); TCN step 0.3 ms (ONNX). Model 94 → 24 MB. Inside the 1 fps budget with a wide margin. Hardware-dependent.
+- Tests: 6 new, 71 in total.

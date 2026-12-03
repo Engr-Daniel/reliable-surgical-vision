@@ -109,6 +109,7 @@ Compute: author's CPU machine + free Colab T4 (two-stage training: backbone on G
 - [x] M2 Image backbone: ResNet-50 phase+tool multi-task, discriminative LRs, warm-up+cosine, AMP + channels-last, exact resume (tested), early stopping on val macro-F1, feature export, metrics with both Cholec80 conventions, Colab notebook with AMP benchmark; 8 tests. **Runs on Colab once Cholec80 is approved.**
 - [x] M3 Causal multi-stage TCN from scratch: causal dilated residual stages, truncated-MSE smoothing loss, TeCNO preset, causality and receptive-field tests, streaming inference identical to offline (~1.4 ms/frame CPU), edit score and switch-rate metrics, synthetic demo + Figure 6; 6 tests.
 - [ ] M3 Cholec80 reproduction (3 seeds, default vs TeCNO preset) on validation videos. Needs M2 features.
-- [ ] M4 Tuning and optimisation (Optuna, ablations, ONNX, INT8, latency, calibration after quantisation).
+- [x] M4 Tuning and optimisation: Optuna (TPE, median pruning, SQLite resume) scored by inner 4-fold CV on 1–32 with 33–40 held out; seeded paired ablations; ONNX export of backbone and a stateful streaming TCN step (verified vs PyTorch); static INT8 (per-channel, QDQ, train-video calibration) with accuracy/ECE/NLL comparison; latency benchmark (sandbox: ResNet-50 127 → 29 ms p95); cross-fitted backbone recipe; 6 tests.
+- [ ] M4 on real data: search, ablations, INT8 calibration check, cross-fitted features. Needs M2 features.
 - [ ] M5 Inside the black box (Grad-CAM, CKA drift, probes, error propagation).
 - [ ] M6 Robustness fine-tuning (exploratory).
