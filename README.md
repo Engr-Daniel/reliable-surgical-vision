@@ -83,7 +83,7 @@ The study needs trained online phase-recognition models and evidence about how t
 | Skill | Where it is shown | Status |
 |---|---|---|
 | Working with surgical **video** at scale: frame-accurate sampling, label alignment, storage for a 184k-frame dataset, leakage-free splits | [M1 video data engineering](docs/modules/M1-video-data-engineering.md) · `src/data/` | **Built and tested**; runs when Cholec80 access arrives |
-| **Training** an image backbone with transfer learning on a free GPU (mixed precision, class balancing, resumable checkpoints) | M2 | Next |
+| **Training** an image backbone with transfer learning on a free GPU (mixed precision, class balancing, resumable checkpoints) | [M2 image backbone](docs/modules/M2-image-backbone.md) · `src/models/` | **Built and tested** (exact resume proven by a test); runs on Colab when data arrives |
 | **Implementing a published architecture** from scratch: causal multi-stage TCN, reproducing reported Cholec80 numbers | M3 | Planned |
 | **Tuning and optimisation**: Optuna, ablations, ONNX export, INT8 quantisation, real-time latency, and calibration after quantisation | M4 | Planned |
 | **Inside the black box**: Grad-CAM, layer-wise representation drift under network damage, linear probes, error propagation through temporal layers | M5 | Planned |

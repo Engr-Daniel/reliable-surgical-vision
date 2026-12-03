@@ -274,3 +274,13 @@ The author has a CPU machine and free Colab (T4, sessions up to ~12 h, disconnec
 
 ### Status
 M1 is code-complete and tested (13 data tests; 51 in total). It runs on real data once Cholec80 access is approved; **the author still needs to request Cholec80.**
+
+## 2026-12-03 — M2 image backbone built
+
+- `src/models/`: ResNet-50 with phase (7-way) and tool (7 sigmoid) heads; discriminative learning rates (trunk 1e-4, heads 1e-3), no decay on BN/bias, AdamW, 500-step warm-up then cosine, label smoothing 0.05, median-frequency class weights, gradient clipping after AMP unscaling, channels-last.
+- Inputs 224×400 (16:9 kept, edges where instruments enter are not cropped); no horizontal flip and no synthetic degradation by default (the model under test must be trained on clean video).
+- Resumable training for free Colab: atomic checkpoints with RNG and in-epoch position, deterministic batch order per epoch. A test shows an interrupted-and-resumed run ends with weights identical (1e-6) to an uninterrupted one.
+- Metrics report both Cholec80 conventions (frame-pooled and per-video mean ± SD); absent phases are excluded from a video's macro-average.
+- Feature export: float16 (T × 2048) per video plus frame-model probabilities. Features of videos 1–32 are in-sample; M4 measures the cost against cross-fitted backbones.
+- Recorded in baseline-selection: the own implementation becomes the primary model only if it meets the reproduction target; the choice is the author's and goes in the amendment log.
+- Tests: 8 new, 59 in total. A CLI dry run (train → export) on synthetic data completes on CPU.
