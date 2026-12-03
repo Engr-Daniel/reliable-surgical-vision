@@ -11,7 +11,7 @@ venv/
 !.env.example
 
 # Data and model artefacts
-data/
+/data/
 *.ckpt
 *.pt
 *.pth

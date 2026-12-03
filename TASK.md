@@ -105,7 +105,7 @@ Plan: `literature/intersection-analysis/phase1-direction.md`. No data acquisitio
 ### Modelling track (docs/modules/) — supports P2.3, P2.4 and RQ3
 Compute: author's CPU machine + free Colab T4 (two-stage training: backbone on GPU, temporal model on CPU).
 - [x] M0 Foundations: module roadmap, decision log, `requirements-ml.txt`, notebook generator.
-- [x] M1 Video data engineering: frame-number-accurate 1-fps extraction (ffmpeg `fps=1` shown to misalign labels by 12 frames), FramePack storage, resumable extraction, zip staging, datasets, class weights, dataset card, Colab notebook; 14 tests. **Runs on real data once Cholec80 is approved.**
+- [x] M1 Video data engineering: frame-number-accurate 1-fps extraction (ffmpeg `fps=1` shown to misalign labels by 12 frames), FramePack storage, resumable extraction, zip staging, datasets, class weights, dataset card, Colab notebook; 13 tests. **Runs on real data once Cholec80 is approved.**
 - [ ] M2 Image backbone fine-tuning (Colab) and feature export.
 - [ ] M3 Causal multi-stage TCN from scratch (CPU); reproduce TeCNO's Cholec80 numbers.
 - [ ] M4 Tuning and optimisation (Optuna, ablations, ONNX, INT8, latency, calibration after quantisation).

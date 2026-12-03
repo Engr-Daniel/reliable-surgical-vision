@@ -106,7 +106,7 @@ Each module includes "check your understanding" questions and exercises. The aut
 | [`figures/`](figures/) | Programme figures and the script that generates them |
 | [`task-completion-report/`](task-completion-report/) | Formal closure record for every completed task |
 | [`phase-task-files/`](phase-task-files/) | Task specifications |
-| [`src/`](src/) · [`tests/`](tests/) | Pipeline (network emulation, RTP streaming, display clock), video data engineering, monitor features, statistics and conformal code; 52 tests |
+| [`src/`](src/) · [`tests/`](tests/) | Pipeline (network emulation, RTP streaming, display clock), video data engineering, monitor features, statistics and conformal code; 51 tests |
 | [`docs/modules/`](docs/modules/) · [`notebooks/`](notebooks/) | Modelling track: module explainers, decision log, Colab notebooks |
 | [`experiments/pilots/`](experiments/pilots/) | Validation pilots (synthetic data only so far) |
 

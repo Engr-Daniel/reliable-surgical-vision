@@ -273,4 +273,4 @@ The author has a CPU machine and free Colab (T4, sessions up to ~12 h, disconnec
 - Annotation/video length mismatches are recorded, not padded.
 
 ### Status
-M1 is code-complete and tested (14 data tests; 52 in total). It runs on real data once Cholec80 access is approved; **the author still needs to request Cholec80.**
+M1 is code-complete and tested (13 data tests; 51 in total). It runs on real data once Cholec80 access is approved; **the author still needs to request Cholec80.**

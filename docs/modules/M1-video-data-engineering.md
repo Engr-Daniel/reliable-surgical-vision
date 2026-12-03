@@ -2,7 +2,7 @@
 
 **Goal:** turn 80 surgical videos (25 fps) plus their annotation files into a training-ready dataset that is **frame-accurate, compact, resumable to build, and leak-free**, and produce a dataset card describing it.
 
-**Code:** `src/data/` · **Tests:** `tests/test_data.py` (10 tests, ~8 s, synthetic data) · **Notebook:** `notebooks/M1_prepare_cholec80.ipynb`
+**Code:** `src/data/` · **Tests:** `tests/test_data.py` (13 tests, ~10 s, synthetic data) · **Notebook:** `notebooks/M1_prepare_cholec80.ipynb`
 
 ---
 
