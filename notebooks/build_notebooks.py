@@ -284,8 +284,153 @@ for v, s in export(model, FRAMES, range(1, 81), FEAT, batch_size=256, num_worker
 ]
 
 
+M5 = [
+    md("""
+# M5 — Inside the black box (validation videos 33–40 only; exploratory)
+
+Explainer: `docs/modules/M5-inside-the-black-box.md`. Runs on Colab (CPU is enough; a GPU makes the representation sweep faster) or on your own computer with the same paths.
+
+**Needs:** `MyDrive/rsv/frames/` (M1), the backbone `MyDrive/rsv/m2/<RUN>/best.pt` (M2), features `MyDrive/rsv/features/<RUN>/` (M2) and a temporal model `best.pt` from M3 uploaded to `MyDrive/rsv/m3/`.
+**Writes:** `MyDrive/rsv/m5/` (figures and CSVs).
+"""),
+    code("""
+from google.colab import drive
+drive.mount('/content/drive')
+import os, sys, json
+RSV = '/content/drive/MyDrive/rsv'; RUN = 'r50_run1'
+FRAMES = f'{RSV}/frames'; FEAT = f'{RSV}/features/{RUN}'; OUT = f'{RSV}/m5'; os.makedirs(OUT, exist_ok=True)
+TCN_CKPT = f'{RSV}/m3/tcn_default/best.pt'
+!rm -rf /content/rsv && git clone -q -b p2-modelling-track https://github.com/Engr-Daniel/reliable-surgical-vision.git /content/rsv
+sys.path.insert(0, '/content/rsv'); os.chdir('/content/rsv')
+import numpy as np, pandas as pd, torch, matplotlib.pyplot as plt
+from src.models.backbone import PhaseToolNet
+from src.models.transforms import eval_transform
+from src.data.framepack import FramePack
+from src.data.cholec80 import PHASES
+dev = 'cuda' if torch.cuda.is_available() else 'cpu'
+ck = torch.load(f'{RSV}/m2/{RUN}/best.pt', map_location='cpu', weights_only=False)
+net = PhaseToolNet(ck['config']['arch'], pretrained=False); net.load_state_dict(ck['model']); net.eval().to(dev)
+tf = eval_transform(tuple(ck['config'].get('image_size', (224, 400))))
+"""),
+    md("""
+## 1. A fixed analysis sample
+50 evenly spaced frames from each validation video (400 frames). The same frames are used for every analysis, clean and damaged.
+"""),
+    code("""
+rows = []
+for v in range(33, 41):
+    lab = pd.read_csv(f'{FRAMES}/video{v:02d}.labels.csv')
+    for t in np.linspace(5, len(lab) - 1, 50).astype(int):
+        rows.append((v, int(t), int(lab.phase[t])))
+sample = pd.DataFrame(rows, columns=['vid', 't', 'phase'])
+packs = {v: FramePack(f'{FRAMES}/video{v:02d}') for v in range(33, 41)}
+imgs = [packs[v].image(t) for v, t in zip(sample.vid, sample.t)]
+prevs = [packs[v].image(max(t - 1, 0)) for v, t in zip(sample.vid, sample.t)]   # previous second, for concealment
+def batch(images): return torch.stack([tf(i) for i in images])
+"""),
+    md("""
+## 2. Grad-CAM: where does the model look, and does damage move it?
+Top row clean, bottom row with concealment bands (severity 3). Then the randomisation sanity check: if maps barely change when layer4 is re-initialised, they are not explaining the model.
+"""),
+    code("""
+from src.interpret.gradcam import GradCAM, overlay, randomisation_check, cam_shift
+from src.interpret import degrade
+gc = GradCAM(net)
+idx = sample.groupby('phase').head(1).index[:6]
+clean = [imgs[i] for i in idx]; dmg = [degrade.apply(imgs[i], 'conceal', 3, prevs[i]) for i in idx]
+cam_c, tgt, _ = gc(batch(clean).to(dev)); cam_d, tgt_d, _ = gc(batch(dmg).to(dev))
+fig, ax = plt.subplots(2, len(idx), figsize=(4 * len(idx), 5.5))
+for j in range(len(idx)):
+    ax[0, j].imshow(overlay(clean[j], cam_c[j])); ax[0, j].set_title(f'true {PHASES[sample.phase[idx[j]]][:14]}\\npred {PHASES[tgt[j]][:14]}', fontsize=9)
+    ax[1, j].imshow(overlay(dmg[j], cam_d[j])); ax[1, j].set_title(f'damaged: pred {PHASES[tgt_d[j]][:14]}', fontsize=9)
+for a in ax.flat: a.axis('off')
+plt.tight_layout(); plt.savefig(f'{OUT}/gradcam_clean_vs_conceal.png', dpi=110); plt.show()
+print('randomisation check:', randomisation_check(net.cpu(), batch(clean))); net.to(dev)
+"""),
+    md("""
+## 3. Representation drift: where inside the network does damage arrive?
+For each damage type and severity: linear CKA between clean and damaged activations of the same 400 frames, per layer. Also prediction flips, confidence change and attention shift.
+"""),
+    code("""
+from src.interpret.representations import layer_activations, cka_drift
+def acts(images, bs=50):
+    parts = [layer_activations(net, batch(images[i:i + bs]).to(dev)) for i in range(0, len(images), bs)]
+    return {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+@torch.no_grad()
+def probs(images, bs=50):
+    return np.concatenate([net(batch(images[i:i + bs]).to(dev))['phase_logits'].softmax(-1).cpu().numpy() for i in range(0, len(images), bs)])
+A0, P0 = acts(imgs), probs(imgs)
+res = []
+for kind in degrade.KINDS:
+    for sev in range(1, 5):
+        D = [degrade.apply(im, kind, sev, pv, seed=i) for i, (im, pv) in enumerate(zip(imgs, prevs))]
+        A, P = acts(D), probs(D)
+        row = {'kind': kind, 'severity': sev, 'psnr': degrade.psnr_pooled(imgs, D),
+               'flip_rate': float(np.mean(P.argmax(1) != P0.argmax(1))), 'conf_change': float(np.mean(P.max(1) - P0.max(1))),
+               'acc': float(np.mean(P.argmax(1) == sample.phase.values))}
+        row.update({f'cka_{k}': v for k, v in cka_drift(A0, A).items()})
+        res.append(row); print(kind, sev, {k: round(v, 3) for k, v in row.items() if k not in ('kind', 'severity')})
+drift = pd.DataFrame(res); drift.to_csv(f'{OUT}/cka_drift.csv', index=False)
+print('clean accuracy on the sample:', float(np.mean(P0.argmax(1) == sample.phase.values)))
+layers = ['layer1', 'layer2', 'layer3', 'layer4', 'pool']
+fig, ax = plt.subplots(1, 4, figsize=(18, 3.8), sharey=True)
+for a, kind in zip(ax, degrade.KINDS):
+    d = drift[drift.kind == kind]
+    for _, r in d.iterrows(): a.plot(layers, [r[f'cka_{l}'] for l in layers], 'o-', label=f"sev {r.severity}")
+    a.set_title(kind); a.set_ylim(0, 1.02)
+ax[0].set_ylabel('CKA(clean, damaged)'); ax[-1].legend(); plt.savefig(f'{OUT}/cka_drift.png', dpi=110); plt.show()
+"""),
+    md("""
+## 4. Probes: what can be read from each layer?
+(a) phase, (b) *is this frame damaged?* (clean vs concealment severity 2; half the frames damaged). Procedure-grouped CV; the control task permutes labels within each video. Report selectivity = score − control.
+"""),
+    code("""
+from src.interpret.representations import probe
+groups = sample.vid.values
+rng = np.random.default_rng(0); is_dmg = (rng.random(len(imgs)) < 0.5).astype(int)
+mixed = [degrade.apply(im, 'conceal', 2, pv, seed=i) if d else im for i, (im, pv, d) in enumerate(zip(imgs, prevs, is_dmg))]
+AM = acts(mixed)
+pr = []
+for l in layers:
+    pr.append({'layer': l, 'target': 'phase', **probe(A0[l], sample.phase.values, groups)})
+    pr.append({'layer': l, 'target': 'damaged', **probe(AM[l], is_dmg, groups)})
+probes = pd.DataFrame(pr); probes.to_csv(f'{OUT}/probes.csv', index=False); probes
+"""),
+    md("""
+## 5. The temporal model: freezes and effective receptive field on real features
+A 30 s and a 120 s freeze injected 60 s into the longest phase of each validation video.
+"""),
+    code("""
+from src.models.train_tcn import load
+from src.interpret.temporal import freeze_response, effective_receptive_field, lag_quantile
+from src.data.datasets import FeatureSequenceDataset
+tcn = load(TCN_CKPT); va = FeatureSequenceDataset(FEAT, FRAMES, range(33, 41))
+rows = []
+for it in va:
+    y = it['phase']; st = np.r_[0, np.flatnonzero(np.diff(y)) + 1]; ln = np.diff(np.r_[st, len(y)])
+    t0 = int(st[ln.argmax()] + 60)
+    for L in (30, 120):
+        if t0 + L + 1 >= len(y): continue   # freeze must end inside the video
+        for s, r in enumerate(freeze_response(tcn, it['features'], t0, L)['stages']): rows.append({'vid': it['vid'], 'freeze_s': L, 'stage': s + 1, **r})
+fr = pd.DataFrame(rows); fr.to_csv(f'{OUT}/freeze_response.csv', index=False)
+print(fr.groupby(['freeze_s', 'stage'])[['mean_tv_during', 'pred_changed_frac_during', 'recovery_s']].mean())
+erf = effective_receptive_field(tcn, va[0]['features'])
+print('theoretical RF', tcn.receptive_field(), 's; 50% / 90% of gradient mass within', lag_quantile(erf, .5), '/', lag_quantile(erf, .9), 's')
+plt.plot(np.cumsum(erf)); plt.xlabel('lag (s)'); plt.ylabel('cumulative gradient share'); plt.savefig(f'{OUT}/erf.png', dpi=110); plt.show()
+"""),
+    md("""
+## What to write in the decision log
+- Which layer first shows large CKA drift for each damage type, and whether `pool` (what M3 sees) drifts more or less than layer4.
+- Which damage type flips the most predictions *per dB of PSNR lost*. Is PSNR a good predictor of harm? (This is RQ3's question in miniature.)
+- Whether the damage probe works from the pooled feature. If it does, a monitor reading internal features could detect damage without looking at network telemetry: an important baseline for RQ1.
+- The freeze response on real features versus the synthetic demo.
+"""),
+]
+
+
 def main():
-    for name, cells in [("M1_prepare_cholec80.ipynb", M1), ("M2_train_backbone.ipynb", M2)]:
+    for name, cells in [("M1_prepare_cholec80.ipynb", M1), ("M2_train_backbone.ipynb", M2),
+                        ("M5_inside_the_black_box.ipynb", M5)]:
         path = os.path.join(HERE, name)
         with open(path, "w") as fh:
             json.dump(notebook(cells), fh, indent=1)

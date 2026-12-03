@@ -111,5 +111,6 @@ Compute: author's CPU machine + free Colab T4 (two-stage training: backbone on G
 - [ ] M3 Cholec80 reproduction (3 seeds, default vs TeCNO preset) on validation videos. Needs M2 features.
 - [x] M4 Tuning and optimisation: Optuna (TPE, median pruning, SQLite resume) scored by inner 4-fold CV on 1–32 with 33–40 held out; seeded paired ablations; ONNX export of backbone and a stateful streaming TCN step (verified vs PyTorch); static INT8 (per-channel, QDQ, train-video calibration) with accuracy/ECE/NLL comparison; latency benchmark (sandbox: ResNet-50 127 → 29 ms p95); cross-fitted backbone recipe; 6 tests.
 - [ ] M4 on real data: search, ablations, INT8 calibration check, cross-fitted features. Needs M2 features.
-- [ ] M5 Inside the black box (Grad-CAM, CKA drift, probes, error propagation).
+- [x] M5 Inside the black box (exploratory, validation videos only): Grad-CAM with randomisation sanity check and attention shift; controlled damage (jpeg, blur, concealment, noise control); layer-wise linear CKA drift; grouped linear probes with control tasks (phase, "is damaged"); freeze propagation and effective receptive field; synthetic demo + Figure 7; notebook for real data; 8 tests.
+- [ ] M5 on real data (notebook). Needs M2/M3 outputs.
 - [ ] M6 Robustness fine-tuning (exploratory).

@@ -302,3 +302,11 @@ M1 is code-complete and tested (13 data tests; 51 in total). It runs on real dat
 - Deployment: backbone and a stateful single-step TCN graph exported to ONNX and verified against PyTorch. Static INT8 (per-channel weights, QDQ, MinMax or percentile calibration on training frames). Quantisation is judged on accuracy, top-1 agreement, ECE, NLL and probability shift, because RQ1/RQ2 consume probabilities; conformal thresholds must be calibrated on the deployed precision.
 - Latency (sandbox Xeon 2.3 GHz, 2 threads, batch 1, `experiments/m4-latency/`): ResNet-50 224×400 p95 127 ms (PyTorch FP32) → 68 ms (ONNX FP32) → 29 ms (ONNX INT8); TCN step 0.3 ms (ONNX). Model 94 → 24 MB. Inside the 1 fps budget with a wide margin. Hardware-dependent.
 - Tests: 6 new, 71 in total.
+
+## 2026-12-03 — M5 inside the black box built (exploratory)
+
+- `src/interpret/`: Grad-CAM (per-call hooks; randomisation sanity check after Adebayo et al.; attention shift), controlled damage (jpeg, blur, previous-frame concealment bands, noise as a control) with pooled PSNR, layer activations pooled to a 2×4 grid, linear CKA, linear probes with procedure-grouped CV and within-video shuffled control tasks, freeze injection and effective receptive field.
+- Bugs found by tests and a simulated notebook run: gradient hooks left on the model broke later `no_grad` code and model copies (hooks now live for one call); mean per-frame PSNR was infinite when concealment copied an identical frame (now pooled MSE); freezes running past the end of a video now raise a clear error.
+- Synthetic demo (no clinical data): the second stage damps 5–30 s freezes almost completely; 120 s freezes change 1.4 % of output predictions during the freeze. After a freeze ends, disturbances recur about 128 and 256 s later, when the dilated taps re-read the frozen stretch; recovery takes 109–175 s on average. Effective receptive field: 90 % of input-gradient mass within 332 s of the 1,021 s theoretical field. Figure 7.
+- All M5 analyses are exploratory and restricted to videos 33–40.
+- Tests: 8 new, 79 in total.
