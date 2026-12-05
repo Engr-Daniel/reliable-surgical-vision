@@ -100,3 +100,51 @@ def test_n1_reordering_is_not_loss():
     p["arrival_s"] = np.sort(p["arrival_s"].to_numpy())
     f = rf.n1_features(p, np.array([3.9]), window_s=5.0)
     assert f.loc[0, "loss_frac_W"] == 0.0
+
+
+def test_n1_ignores_retransmissions_for_loss_but_counts_their_bytes():
+    lose = set(range(400, 405))
+    p = _packets(lose=lose)
+    p["pt"], p["ssrc"], p["osn"] = 96, 1, -1
+    # the 5 lost packets come back as RTX (pt 97, own SSRC and sequence space) 150 ms later
+    rtx = pd.DataFrame({"arrival_s": [400 / 4 / 25 + 0.2 + i * 1e-4 for i in range(5)], "seq": [7, 8, 9, 10, 11],
+                        "rtp_ts": [(400 // 4) * 3600] * 5, "bytes": 1202, "pt": 97, "ssrc": 2,
+                        "osn": [400, 401, 402, 403, 404]})
+    both = pd.concat([p, rtx], ignore_index=True)
+    f_media = rf.n1_features(p, np.array([9.0]), window_s=10.0)
+    f_both = rf.n1_features(both, np.array([9.0]), window_s=10.0)
+    assert f_both.loc[0, "loss_frac_W"] == f_media.loc[0, "loss_frac_W"] > 0  # network loss, before recovery
+    assert f_both.loc[0, "jitter_ms"] == pytest.approx(f_media.loc[0, "jitter_ms"])
+    assert f_both.loc[0, "recv_kbps_W"] > f_media.loc[0, "recv_kbps_W"]
+
+
+def test_n2_rtx_features():
+    tick = pd.DataFrame({"t_s": [1.0, 2.0], "frames_since_new": [0, 0], "is_freeze_decoder": [False, False]})
+    jb = pd.DataFrame({"t_s": [0.5, 1.5, 1.9], "num_lost": [0, 1, 1], "num_late": [0, 0, 0],
+                       "rtx_count": [0, 4, 10], "rtx_success_count": [0, 2, 5], "rtx_rtt_ns": [0, 4e7, 5e7]})
+    ev = pd.DataFrame({"t_s": []})
+    f = rf.n2_features(tick, jb, ev, _packets(n_frames=50), window_s=1.0)
+    assert f.loc[1, "rtx_req_W"] == 10 and f.loc[1, "rtx_ok_frac_W"] == pytest.approx(0.5)
+    assert f.loc[1, "rtx_rtt_ms"] == pytest.approx(50.0)
+    old = rf.n2_features(tick, jb.drop(columns=["rtx_count", "rtx_success_count", "rtx_rtt_ns"]), ev,
+                         _packets(n_frames=50))
+    assert (old["rtx_req_W"] == 0).all()  # logs from RTX-off runs still work
+
+
+def test_scheduled_display_ignores_startup_delay_and_jitter():
+    """Frame 0 is 150 ms late (warm-up); later frames arrive with +-15 ms jitter.
+    A timestamp-scheduled player shows one new frame per tick; the newest-available
+    model anchored on frame 0 shows spurious holds/skips."""
+    g = np.random.default_rng(0)
+    n = 300
+    arr = np.arange(n) / 25 + 0.02 + g.uniform(-0.015, 0.015, n)
+    arr[0] += 0.15
+    arr = np.maximum.accumulate(arr)  # decoder outputs in order
+    fr = _frames(arr, np.arange(n))
+    sched = display_ticks(fr, playout_ms=80.0)
+    newest = display_ticks(fr, playout_ms=80.0, mode="newest")
+    assert sched["is_freeze_decoder"].mean() == 0.0
+    shown = sched["src_idx"].to_numpy()
+    shown = shown[shown >= 0]  # frames 0-3 are held up by the late frame 0 (decode order)
+    assert (np.diff(shown) == 1).all()  # afterwards exactly one new frame per tick, never ahead
+    assert newest["is_freeze_decoder"].mean() > 0.05

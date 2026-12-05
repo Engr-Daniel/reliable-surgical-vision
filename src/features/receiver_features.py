@@ -14,13 +14,21 @@ import pandas as pd
 
 FPS = 25
 RTP_PER_FRAME = 90000 // FPS
+MEDIA_PT, RTX_PT = 96, 97
 
 
 # ---------------------------------------------------------------- N1 (network)
 def n1_features(packets: pd.DataFrame, tick_t: np.ndarray, window_s: float = 1.0) -> pd.DataFrame:
-    """Loss, burst, inter-arrival jitter and bitrate from packet arrivals only."""
-    p = packets.sort_values("arrival_s").reset_index(drop=True)
+    """Loss, burst, inter-arrival jitter and bitrate from packet arrivals only.
+
+    Loss and jitter use media packets only (pt 96): retransmissions (pt 97, RFC 4588) have
+    their own SSRC and sequence space, so mixing them in would corrupt both. Loss is
+    therefore *network* loss before recovery; what RTX recovered is in N2. Received
+    bitrate counts every byte that arrived, retransmissions included."""
+    allp = packets.sort_values("arrival_s").reset_index(drop=True)
+    p = allp[allp["pt"] != RTX_PT].reset_index(drop=True) if "pt" in allp else allp
     t = p["arrival_s"].to_numpy(float)
+    t_all = allp["arrival_s"].to_numpy(float)
     seq = p["seq"].to_numpy(np.int64)
     # unwrap 16-bit sequence numbers
     seq = np.r_[seq[0], seq[0] + np.cumsum(((np.diff(seq) + 32768) % 65536) - 32768)] if len(seq) else seq
@@ -37,7 +45,7 @@ def n1_features(packets: pd.DataFrame, tick_t: np.ndarray, window_s: float = 1.0
     j = np.zeros(len(t))
     for i in range(1, len(t)):
         j[i] = j[i - 1] + (d[i] - j[i - 1]) / 16.0
-    nbytes = p["bytes"].to_numpy(float)
+    nbytes = allp["bytes"].to_numpy(float)
     out = {k: np.zeros(len(tick_t)) for k in ["loss_frac_W", "burst_len_max_W", "burst_count_W", "jitter_ms",
                                                "recv_kbps_W", "ts_since_packet"]}
     for k, tk in enumerate(tick_t):
@@ -51,7 +59,9 @@ def n1_features(packets: pd.DataFrame, tick_t: np.ndarray, window_s: float = 1.0
         out["burst_len_max_W"][k] = o.max() if len(o) else 0
         out["burst_count_W"][k] = np.count_nonzero(o)
         out["jitter_ms"][k] = j[hi - 1] * 1000.0 if hi > 0 else 0.0
-        out["recv_kbps_W"][k] = nbytes[lo:hi].sum() * 8 / 1000.0 / window_s
+        a_hi = np.searchsorted(t_all, tk, side="right")
+        a_lo = np.searchsorted(t_all, tk - window_s, side="left")
+        out["recv_kbps_W"][k] = nbytes[a_lo:a_hi].sum() * 8 / 1000.0 / window_s
         out["ts_since_packet"][k] = tk - t[hi - 1] if hi > 0 else window_s
     return pd.DataFrame(out)
 
@@ -71,7 +81,12 @@ def n2_features(ticks: pd.DataFrame, jb: pd.DataFrame, events: pd.DataFrame, pac
     farr = p.groupby("rtp_ts")["arrival_s"].min()
     big = fsize > 3 * fsize.rolling(50, min_periods=5).median().shift(1).bfill()
     key_t = np.sort(farr[big[big].index].to_numpy()) if big.any() else np.zeros(0)
-    out = {k: np.zeros(len(tick_t)) for k in ["jb_lost_W", "jb_late_W", "decode_err_W", "since_keyframe_s"]}
+    has_rtx = "rtx_count" in jb and "rtx_success_count" in jb
+    rtx_req = jb["rtx_count"].to_numpy(float) if has_rtx else np.zeros(len(jt))
+    rtx_ok = jb["rtx_success_count"].to_numpy(float) if has_rtx else np.zeros(len(jt))
+    rtt = jb["rtx_rtt_ns"].to_numpy(float) / 1e6 if "rtx_rtt_ns" in jb else np.zeros(len(jt))
+    out = {k: np.zeros(len(tick_t)) for k in ["jb_lost_W", "jb_late_W", "rtx_req_W", "rtx_ok_frac_W", "rtx_rtt_ms",
+                                               "decode_err_W", "since_keyframe_s"]}
     for k, tk in enumerate(tick_t):
         i_hi = np.searchsorted(jt, tk, side="right") - 1
         i_lo = np.searchsorted(jt, tk - window_s, side="right") - 1
@@ -79,6 +94,10 @@ def n2_features(ticks: pd.DataFrame, jb: pd.DataFrame, events: pd.DataFrame, pac
             base = 0 if i_lo < 0 else i_lo
             out["jb_lost_W"][k] = lost[i_hi] - lost[base]
             out["jb_late_W"][k] = late[i_hi] - late[base]
+            req = max(rtx_req[i_hi] - rtx_req[base], 0.0)
+            out["rtx_req_W"][k] = req
+            out["rtx_ok_frac_W"][k] = (rtx_ok[i_hi] - rtx_ok[base]) / req if req > 0 else 0.0
+            out["rtx_rtt_ms"][k] = max(rtt[i_hi], 0.0)  # jitter buffer's RTX round-trip estimate
         out["decode_err_W"][k] = np.searchsorted(ev_t, tk, "right") - np.searchsorted(ev_t, tk - window_s, "left")
         kk = np.searchsorted(key_t, tk, "right") - 1
         out["since_keyframe_s"][k] = tk - key_t[kk] if kk >= 0 else tk

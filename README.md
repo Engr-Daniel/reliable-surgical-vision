@@ -72,7 +72,7 @@ The programme started with three provisional tracks. A claim-by-claim [novelty s
 
 ![Pipeline pilot](figures/fig5-pipeline-pilot.svg)
 
-The media pipeline (real RTP/H.264 streaming through a seeded network-impairment relay) has been built and validated on synthetic video. Building it surfaced, and fixed, two silent faults that would have corrupted the study: hidden packet loss *before* the emulator, and a delay-inflating jitter model. Details: [pilot report](experiments/pilots/pipeline-synthetic/).
+The media pipeline (real RTP/H.264 streaming with RTCP feedback and NACK/RTX retransmission, through a seeded network-impairment relay) has been built and validated on synthetic video. Building it surfaced, and fixed, several silent faults that would have corrupted the study, including hidden packet loss *before* the emulator and a retransmission history too short for high-latency links. The pilot also shows that retransmission only helps when the round trip fits inside the jitter buffer. Details: [pilot report](experiments/pilots/pipeline-synthetic/).
 
 ---
 
@@ -125,7 +125,7 @@ Both scripts use only the Python standard library. Pipeline code and tests need 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m pytest -q tests/
-.venv/bin/python scripts/run_pipeline_pilot.py --seconds 40      # synthetic pipeline pilot (~6 min)
+.venv/bin/python scripts/run_pipeline_pilot.py --seconds 40      # synthetic pipeline pilot (~12 min, RTX on and off)
 ```
 
 ## Research principles

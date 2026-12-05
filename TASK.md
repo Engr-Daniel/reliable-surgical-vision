@@ -96,7 +96,8 @@ Plan: `literature/intersection-analysis/phase1-direction.md`. No data acquisitio
 
 ## Phase 2 — Dataset & Task Feasibility (engineering started; no data)
 - [ ] P2.1 Request Cholec80, PhaKIR (and AutoLaparo if gated in); re-verify terms at download. **Needs the author.**
-- [~] P2.2 Build and validate the media pipeline. **Built and validated on synthetic video** (`experiments/pilots/pipeline-synthetic/`): checks (a)–(d) pass. Open: **NACK/RTX (primary condition)**, ULP-FEC, NetEm cross-check on a host with `sch_netem`.
+- [~] P2.2 Build and validate the media pipeline. **Built and validated on synthetic video** (`experiments/pilots/pipeline-synthetic/`): checks (a)–(e) pass. **NACK/RTX implemented (2026-12-05)** with `rtpbin`/AVPF, RTCP feedback and RFC 4588 retransmission; pilot rerun with RTX on and off; integration test. Display model revised (timestamp-scheduled, playout = jitter-buffer latency + 40 ms). Open: ULP-FEC, NetEm cross-check on a host with `sch_netem`.
+- [ ] **Author decision:** RTX at high round-trip times (T3, T5): keep the pre-registered 100 ms jitter buffer, or amend. Evidence and options: pipeline-spec §9.
 - [ ] P2.3 Reproduce TeCNO and Surgformer Cholec80 baselines on the pinned split. Needs data and a GPU.
 - [~] P2.4 Feature extraction and leakage tests. N1, N2 (subset) and V1 (subset) implemented with causality/leakage tests. Open: V0, NIQE/flow/feat_drift, learned `q2err`.
 - [x] P2.6 Analysis code (not in the original list): metrics, procedure-level BCa bootstrap, Holm, interpretation bands, APS/RAPS/Mondrian conformal, cross-fitting folds, with tests (`src/evaluation/`, `src/uncertainty/`).

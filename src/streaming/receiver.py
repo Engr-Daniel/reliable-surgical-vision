@@ -1,12 +1,20 @@
-"""RTP/H.264 receiver with receiver-side logging (pipeline-spec §4–5).
+"""RTP/H.264 receiver with RTCP feedback, NACK/RTX and receiver-side logging (pipeline-spec §4–5).
 
-Writes three receiver-observable logs (no emulator ground truth is available here):
-  packets.csv  one row per RTP packet arriving at the jitter buffer:
-               arrival_s (receiver monotonic), seq, rtp_ts, bytes
+Transport mirrors the sender: ``rtpbin`` with the RTP/AVPF profile. With RTX on, the
+jitter buffer (``do-retransmission``) asks for missing packets; ``rtpbin`` turns those
+requests into RTCP NACKs sent to the sender on the unimpaired reverse path, and an
+``rtprtxreceive`` aux receiver turns arriving RTX packets (pt 97) back into the original
+packets before the jitter buffer.
+
+Writes receiver-observable logs (no emulator ground truth is available here):
+  packets.csv  one row per UDP datagram arriving from the network, before RTX restoration:
+               arrival_s (receiver monotonic), seq, rtp_ts, bytes, pt, ssrc,
+               osn (original sequence number for RTX packets; -1 otherwise)
   frames.csv   one row per decoded frame: arrival_s, pts_ns, rtp_ts, src_idx (= rtp_ts / 3600),
                barcode_idx (synthetic source only; -1 otherwise)
-  jb.csv       jitter-buffer stats sampled every 40 ms
+  jb.csv       jitter-buffer stats sampled every 40 ms (incl. RTX requests and successes)
   decoder_events.csv  decoder warnings/errors with time
+  rx_summary.json     end-of-run RTX counters
 Optionally saves 160x90 grey thumbnails of decoded frames (thumbs.npy) for V1 features.
 """
 from __future__ import annotations
@@ -28,41 +36,107 @@ import cv2  # noqa: E402
 from .synthetic import H, W, read_barcode  # noqa: E402
 
 RTP_PER_FRAME = 90000 // 25
+PT, RTX_PT = 96, 97
+H264_CAPS = "application/x-rtp,media=video,clock-rate=90000,encoding-name=H264,payload=96"
+RTX_CAPS = f"application/x-rtp,media=video,clock-rate=90000,encoding-name=RTX,payload={RTX_PT},apt={PT}"
 
 
 def run(port: int, outdir: str, duration: float, jb_latency_ms: int = 100, synthetic: bool = True,
-        thumbs: bool = True):
+        thumbs: bool = True, rtx: bool = True, rtcp_in: int | None = None, rtcp_out: int | None = None):
     Gst.init(None)
     os.makedirs(outdir, exist_ok=True)
-    caps = "application/x-rtp,media=video,clock-rate=90000,encoding-name=H264,payload=96"
-    pipe = Gst.parse_launch(
-        f"udpsrc port={port} caps=\"{caps}\" buffer-size=4194304 ! "
-        f"rtpjitterbuffer name=jb latency={jb_latency_ms} drop-on-latency=false ! "
+    rtcp_in = rtcp_in or port + 1
+    rtcp_out = rtcp_out or port - 1  # sender's RTCP port when the sender's RTP port is port-2
+
+    pipe = Gst.Pipeline.new("receiver")
+    rb = Gst.ElementFactory.make("rtpbin", "rb")
+    Gst.util_set_object_arg(rb, "rtp-profile", "avpf")
+    rb.set_property("latency", jb_latency_ms)
+    rb.set_property("do-retransmission", rtx)
+    rb.set_property("drop-on-latency", False)
+    pipe.add(rb)
+    state = {"jbs": {}, "rtxrecv": None}
+
+    def request_pt_map(_rb, _session, pt):
+        return Gst.Caps.from_string(RTX_CAPS if pt == RTX_PT else H264_CAPS)
+
+    def request_aux_receiver(_rb, session_id):
+        if not rtx:
+            return None
+        b = Gst.Bin.new(f"rtx_recv_{session_id}")
+        e = Gst.ElementFactory.make("rtprtxreceive", "rtxrecv")
+        e.set_property("payload-type-map", Gst.Structure.new_from_string(f"application/x-rtp-pt-map, {PT}=(uint){RTX_PT}"))
+        b.add(e)
+        b.add_pad(Gst.GhostPad.new(f"src_{session_id}", e.get_static_pad("src")))
+        b.add_pad(Gst.GhostPad.new(f"sink_{session_id}", e.get_static_pad("sink")))
+        state["rtxrecv"] = e
+        return b
+
+    def new_jitterbuffer(_rb, jb, _session, ssrc):
+        state["jbs"][ssrc] = jb
+
+    rb.connect("request-pt-map", request_pt_map)
+    rb.connect("request-aux-receiver", request_aux_receiver)
+    rb.connect("new-jitterbuffer", new_jitterbuffer)
+
+    rtp_in = Gst.parse_bin_from_description(
+        f"udpsrc name=udp port={port} caps=\"application/x-rtp,media=video,clock-rate=90000\" buffer-size=4194304", True)
+    rtcp_rx = Gst.parse_bin_from_description(f"udpsrc port={rtcp_in}", True)
+    rtcp_tx = Gst.parse_bin_from_description(f"udpsink host=127.0.0.1 port={rtcp_out} sync=false async=false", True)
+    dec = Gst.parse_bin_from_description(
         f"rtph264depay name=depay ! h264parse ! avdec_h264 name=dec ! "
         f"videoconvert ! video/x-raw,format=BGRx,width={W},height={H} ! "
-        f"appsink name=sink emit-signals=true sync=false max-buffers=200 drop=false"
-    )
+        f"appsink name=sink emit-signals=true sync=false max-buffers=200 drop=false", True)
+    for b in (rtp_in, rtcp_rx, rtcp_tx, dec):
+        pipe.add(b)
+    assert rtp_in.link_pads("src", rb, "recv_rtp_sink_0")
+    assert rtcp_rx.link_pads("src", rb, "recv_rtcp_sink_0")
+    assert rb.link_pads("send_rtcp_src_0", rtcp_tx, "sink")
+
+    def on_pad_added(_rb, pad):
+        name = pad.get_name()
+        if name.startswith(f"recv_rtp_src_0_") and name.endswith(f"_{PT}") and not dec.get_static_pad("sink").is_linked():
+            pad.link(dec.get_static_pad("sink"))
+
+    rb.connect("pad-added", on_pad_added)
+
     t_ref = time.monotonic()
     pk_f = open(os.path.join(outdir, "packets.csv"), "w", newline="")
     fr_f = open(os.path.join(outdir, "frames.csv"), "w", newline="")
     jb_f = open(os.path.join(outdir, "jb.csv"), "w", newline="")
     ev_f = open(os.path.join(outdir, "decoder_events.csv"), "w", newline="")
     pk, fr, jbw, ev = csv.writer(pk_f), csv.writer(fr_f), csv.writer(jb_f), csv.writer(ev_f)
-    pk.writerow(["arrival_s", "seq", "rtp_ts", "bytes"])
+    pk.writerow(["arrival_s", "seq", "rtp_ts", "bytes", "pt", "ssrc", "osn"])
     fr.writerow(["arrival_s", "pts_ns", "rtp_ts", "src_idx", "barcode_idx"])
     jbw.writerow(["t_s", "num_pushed", "num_lost", "num_late", "num_duplicates", "avg_jitter_ns",
-                  "rtx_count", "rtx_success_count"])
+                  "rtx_count", "rtx_success_count", "rtx_per_packet", "rtx_rtt_ns"])
     ev.writerow(["t_s", "type", "source", "message"])
     pts_to_rtp: dict[int, int] = {}
     thumbs_list = []
 
     def on_packet(pad, info):
-        buf = info.get_buffer()
-        ok, rtp = GstRtp.RTPBuffer.map(buf, Gst.MapFlags.READ)
-        if ok:
-            pk.writerow([f"{time.monotonic() - t_ref:.6f}", rtp.get_seq(), rtp.get_timestamp(), buf.get_size()])
-            rtp.unmap()
+        # logging must never drop a packet: any error here is recorded, and the packet passes
+        try:
+            _log_packet(info.get_buffer())
+        except Exception as exc:  # noqa: BLE001
+            ev.writerow([f"{time.monotonic() - t_ref:.6f}", "logger-error", "packets.csv", repr(exc)])
         return Gst.PadProbeReturn.OK
+
+    def _log_packet(buf):
+        ok, rtp = GstRtp.RTPBuffer.map(buf, Gst.MapFlags.READ)
+        if not ok:
+            return
+        try:
+            pt = rtp.get_payload_type()
+            osn = -1
+            if pt == RTX_PT:  # RFC 4588: payload starts with the original sequence number
+                data = rtp.get_payload().get_data()
+                if len(data) >= 2:
+                    osn = (data[0] << 8) | data[1]
+            pk.writerow([f"{time.monotonic() - t_ref:.6f}", rtp.get_seq(), rtp.get_timestamp(), buf.get_size(),
+                         pt, rtp.get_ssrc(), osn])
+        finally:
+            rtp.unmap()
 
     def on_depay(pad, info):
         buf = info.get_buffer()
@@ -72,8 +146,7 @@ def run(port: int, outdir: str, duration: float, jb_latency_ms: int = 100, synth
             rtp.unmap()
         return Gst.PadProbeReturn.OK
 
-    jb = pipe.get_by_name("jb")
-    jb.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, on_packet)
+    pipe.get_by_name("udp").get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, on_packet)
     pipe.get_by_name("depay").get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, on_depay)
 
     def on_sample(sink):
@@ -97,10 +170,15 @@ def run(port: int, outdir: str, duration: float, jb_latency_ms: int = 100, synth
     pipe.get_by_name("sink").connect("new-sample", on_sample)
 
     def sample_jb():
-        st = jb.get_property("stats")
+        if not state["jbs"]:
+            return True
+        # one jitter buffer per SSRC; the media stream's is the one that has received packets
+        st = max((j.get_property("stats") for j in list(state["jbs"].values())),
+                 key=lambda x: x.get_value("num-pushed") if x.has_field("num-pushed") else -1)
         get = lambda k: st.get_value(k) if st.has_field(k) else -1
         jbw.writerow([f"{time.monotonic() - t_ref:.6f}", get("num-pushed"), get("num-lost"), get("num-late"),
-                      get("num-duplicates"), get("avg-jitter"), get("rtx-count"), get("rtx-success-count")])
+                      get("num-duplicates"), get("avg-jitter"), get("rtx-count"), get("rtx-success-count"),
+                      get("rtx-per-packet"), get("rtx-rtt")])
         return True
 
     def on_msg(bus, msg):
@@ -119,9 +197,17 @@ def run(port: int, outdir: str, duration: float, jb_latency_ms: int = 100, synth
     with open(os.path.join(outdir, "receiver_t_ref.txt"), "w") as fh:
         fh.write(f"{t_ref:.9f}\n")
     loop.run()
+    e = state["rtxrecv"]
+    summary = {"rtx": rtx, "jb_latency_ms": jb_latency_ms,
+               "rtx_requests": e.get_property("num-rtx-requests") if e else 0,
+               "rtx_packets_received": e.get_property("num-rtx-packets") if e else 0,
+               "rtx_packets_associated": e.get_property("num-rtx-assoc-packets") if e else 0}
     pipe.set_state(Gst.State.NULL)
     for f in (pk_f, fr_f, jb_f, ev_f):
         f.close()
+    import json
+    with open(os.path.join(outdir, "rx_summary.json"), "w") as fh:
+        json.dump(summary, fh, indent=1)
     if thumbs and thumbs_list:
         np.save(os.path.join(outdir, "thumbs.npy"), np.stack(thumbs_list))
 
@@ -133,8 +219,12 @@ def main():
     ap.add_argument("--duration", type=float, required=True)
     ap.add_argument("--jb-latency", type=int, default=100)
     ap.add_argument("--real-source", action="store_true", help="disable barcode readout")
+    ap.add_argument("--no-rtx", action="store_true", help="disable NACK/retransmission (sensitivity condition)")
+    ap.add_argument("--rtcp-in", type=int, default=None, help="local RTCP port (default port+1)")
+    ap.add_argument("--rtcp-out", type=int, default=None, help="sender's RTCP port for RR/NACK (default port-1)")
     a = ap.parse_args()
-    run(a.port, a.out, a.duration, a.jb_latency, synthetic=not a.real_source)
+    run(a.port, a.out, a.duration, a.jb_latency, synthetic=not a.real_source, rtx=not a.no_rtx,
+        rtcp_in=a.rtcp_in, rtcp_out=a.rtcp_out)
 
 
 if __name__ == "__main__":

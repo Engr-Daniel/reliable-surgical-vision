@@ -318,3 +318,12 @@ M1 is code-complete and tested (13 data tests; 51 in total). It runs on real dat
 - `src/evaluation/robustness.py`: the same 400 validation frames scored clean and at 4 severities per damage type; accuracy, macro-F1, pooled PSNR, ECE, NLL, overconfidence (confidence − accuracy) and prediction flips; per-condition comparison between models.
 - Robust models are exploratory and are not the pre-registered model.
 - The modelling track's code is complete: M0–M6, 83 tests, all on synthetic data. A running order for when Cholec80 arrives is in `docs/modules/README.md`.
+
+## 2026-12-05 — NACK/RTX implemented; pilot rerun; display model corrected
+
+- Sender and receiver now use `rtpbin` (RTP/AVPF) with RTCP both ways; RTX via `rtprtxsend`/`rtprtxreceive` (RFC 4588, SSRC-multiplexed, pt 97). Retransmissions travel the impaired forward path; RTCP/NACK return unimpaired. RTX-off runs use the same `rtpbin` setup, so conditions differ only in retransmission.
+- Faults found and fixed: (1) `rtprtxsend` default history of 100 packets (~0.1 s at 8 Mbps) silently ignored older requests; now 2 s, time-based. (2) The receiver's logging probe raised on RTX packets, which dropped them; logging is isolated now. (3) The display model anchored on frame 0 (start-up delay) and showed the newest frame even ahead of schedule, so arrival jitter produced hold/skip "freezes" (14 % of ticks at T0 with RTX on). Now timestamp-scheduled; playout = jitter-buffer latency + 40 ms. Earlier pilot freeze rates are superseded.
+- Features: N1 loss/jitter on media packets only (network loss before recovery); N2 adds `rtx_req_W`, `rtx_ok_frac_W`, `rtx_rtt_ms`.
+- Pilot (synthetic, 40 s per run, jitter buffer 100 ms): RTX cuts residual loss 3–5× where the round trip fits in the buffer (T2: 0.45 → 0.15 %; T4: 1.37 → 0.30 %; stale content T4 16.5 → 1.5 %). At T3 (≈180 ms) and T5 (≈650 ms) almost nothing is recovered and residual loss rises (T3 2.19 → 3.50 %) because retransmission timers declare jitter-delayed packets lost early. Larger buffers: modest gain at T3 (400 ms); retransmission storm at T5 (1,300 ms; 14,555 retransmissions).
+- Open author decision recorded in pipeline-spec §9 (recommended: keep the pre-registered configuration).
+- Tests: 4 new (RTX features, scheduled display, live RTX integration), 87 in total.

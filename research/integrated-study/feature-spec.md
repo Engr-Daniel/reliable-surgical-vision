@@ -40,6 +40,7 @@ All features are computed **causally**: at 1-fps step *t*, only information avai
 |---|---|
 | `jb_latency_ms`, `jb_late_W`, `jb_lost_W` | jitter-buffer state |
 | `rtx_req_W`, `rtx_ok_frac_W` | NACK/RTX requests and recovery rate |
+| `rtx_rtt_ms` | jitter buffer's retransmission round-trip estimate *(implementation note 2026-12-05: the receiver-observable round trip; RTCP-based `rtt_ms` in §3 is only computed at the sender)* |
 | `decode_err_W`, `concealed_frac` | decoder error/concealment indicators |
 | `frames_since_new` | display ticks since the last newly decoded frame (decoder-reported) |
 | `e2e_delay_ms` | display − capture timestamp |
