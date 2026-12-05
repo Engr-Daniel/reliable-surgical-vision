@@ -12,7 +12,10 @@ Writes receiver-observable logs (no emulator ground truth is available here):
                osn (original sequence number for RTX packets; -1 otherwise)
   frames.csv   one row per decoded frame: arrival_s, pts_ns, rtp_ts, src_idx (= rtp_ts / 3600),
                barcode_idx (synthetic source only; -1 otherwise), and full-resolution pixel
-               measures blockiness and lap_var (V1)
+               measures blockiness and lap_var (V1), arrival_unix_ns (receiver wall clock) and
+               capture_ntp_ns (the frame's capture time on the sender's NTP clock, recovered
+               from RTCP sender reports; empty until the first report arrives). Their difference
+               is the end-to-end delay, given synchronised clocks (NTP/PTP; same host here)
   decoded.pack/.idx.npy  every decoded frame as a 448x252 JPEG (FramePack; row i = frames.csv
                row i). This is the model tap: the phase model reads the frame each 1-fps
                display tick shows (src/features/model_tap.py)
@@ -44,14 +47,16 @@ from .synthetic import H, W, read_barcode  # noqa: E402
 TAP_SIZE = (448, 252)  # (W, H): same as the M1 training frames
 
 RTP_PER_FRAME = 90000 // 25
-PT, RTX_PT = 96, 97
+PT, RTX_PT, FEC_PT = 96, 97, 100
+FEC_STORAGE_MS = 250  # how long media packets are kept for FEC recovery
 H264_CAPS = "application/x-rtp,media=video,clock-rate=90000,encoding-name=H264,payload=96"
 RTX_CAPS = f"application/x-rtp,media=video,clock-rate=90000,encoding-name=RTX,payload={RTX_PT},apt={PT}"
+FEC_CAPS = f"application/x-rtp,media=video,clock-rate=90000,encoding-name=ULPFEC,payload={FEC_PT}"
 
 
 def run(port: int, outdir: str, duration: float, jb_latency_ms: int = 100, synthetic: bool = True,
         thumbs: bool = True, rtx: bool = True, rtcp_in: int | None = None, rtcp_out: int | None = None,
-        save_frames: bool = True, jpeg_quality: int = 90):
+        save_frames: bool = True, jpeg_quality: int = 90, fec: bool = False):
     Gst.init(None)
     os.makedirs(outdir, exist_ok=True)
     rtcp_in = rtcp_in or port + 1
@@ -63,11 +68,12 @@ def run(port: int, outdir: str, duration: float, jb_latency_ms: int = 100, synth
     rb.set_property("latency", jb_latency_ms)
     rb.set_property("do-retransmission", rtx)
     rb.set_property("drop-on-latency", False)
+    rb.set_property("add-reference-timestamp-meta", True)  # sender NTP capture time per buffer (via RTCP SR)
     pipe.add(rb)
-    state = {"jbs": {}, "rtxrecv": None}
+    state = {"jbs": {}, "rtxrecv": None, "fecdec": None}
 
     def request_pt_map(_rb, _session, pt):
-        return Gst.Caps.from_string(RTX_CAPS if pt == RTX_PT else H264_CAPS)
+        return Gst.Caps.from_string(RTX_CAPS if pt == RTX_PT else FEC_CAPS if pt == FEC_PT else H264_CAPS)
 
     def request_aux_receiver(_rb, session_id):
         if not rtx:
@@ -87,6 +93,17 @@ def run(port: int, outdir: str, duration: float, jb_latency_ms: int = 100, synth
     rb.connect("request-pt-map", request_pt_map)
     rb.connect("request-aux-receiver", request_aux_receiver)
     rb.connect("new-jitterbuffer", new_jitterbuffer)
+    if fec:
+        def request_fec_decoder(_rb, session):
+            storage = _rb.emit("get-storage", session)
+            storage.set_property("size-time", FEC_STORAGE_MS * Gst.MSECOND)
+            dec = Gst.ElementFactory.make("rtpulpfecdec", "fecdec")
+            dec.set_property("storage", storage)
+            dec.set_property("pt", FEC_PT)
+            state["fecdec"] = dec
+            return dec
+
+        rb.connect("request-fec-decoder", request_fec_decoder)
 
     rtp_in = Gst.parse_bin_from_description(
         f"udpsrc name=udp port={port} caps=\"application/x-rtp,media=video,clock-rate=90000\" buffer-size=4194304", True)
@@ -116,7 +133,10 @@ def run(port: int, outdir: str, duration: float, jb_latency_ms: int = 100, synth
     ev_f = open(os.path.join(outdir, "decoder_events.csv"), "w", newline="")
     pk, fr, jbw, ev = csv.writer(pk_f), csv.writer(fr_f), csv.writer(jb_f), csv.writer(ev_f)
     pk.writerow(["arrival_s", "seq", "rtp_ts", "bytes", "pt", "ssrc", "osn"])
-    fr.writerow(["arrival_s", "pts_ns", "rtp_ts", "src_idx", "barcode_idx", "blockiness", "lap_var"])
+    fr.writerow(["arrival_s", "pts_ns", "rtp_ts", "src_idx", "barcode_idx", "blockiness", "lap_var",
+                 "arrival_unix_ns", "capture_ntp_ns"])
+    ntp_caps = Gst.Caps.from_string("timestamp/x-ntp")
+    pts_to_ntp: dict[int, int] = {}
     packw = FramePackWriter(os.path.join(outdir, "decoded")) if save_frames else None
     jbw.writerow(["t_s", "num_pushed", "num_lost", "num_late", "num_duplicates", "avg_jitter_ns",
                   "rtx_count", "rtx_success_count", "rtx_per_packet", "rtx_rtt_ns"])
@@ -154,6 +174,9 @@ def run(port: int, outdir: str, duration: float, jb_latency_ms: int = 100, synth
         if ok:
             pts_to_rtp[buf.pts] = rtp.get_timestamp()
             rtp.unmap()
+            meta = buf.get_reference_timestamp_meta(ntp_caps)
+            if meta is not None:
+                pts_to_ntp[buf.pts] = meta.timestamp
         return Gst.PadProbeReturn.OK
 
     pipe.get_by_name("udp").get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, on_packet)
@@ -163,7 +186,9 @@ def run(port: int, outdir: str, duration: float, jb_latency_ms: int = 100, synth
         s = sink.emit("pull-sample")
         buf = s.get_buffer()
         now = time.monotonic() - t_ref
+        now_unix = time.time_ns()
         rtp_ts = pts_to_rtp.pop(buf.pts, -1)
+        ntp = pts_to_ntp.pop(buf.pts, None)
         ok, m = buf.map(Gst.MapFlags.READ)
         bc, blk, lap = -1, np.nan, np.nan
         if ok:
@@ -184,7 +209,7 @@ def run(port: int, outdir: str, duration: float, jb_latency_ms: int = 100, synth
             okj, enc = cv2.imencode(".jpg", np.full((TAP_SIZE[1], TAP_SIZE[0], 3), 128, np.uint8))
             packw.add(enc.tobytes())
         fr.writerow([f"{now:.6f}", buf.pts, rtp_ts, rtp_ts // RTP_PER_FRAME if rtp_ts >= 0 else -1, bc,
-                     f"{blk:.4f}", f"{lap:.2f}"])
+                     f"{blk:.4f}", f"{lap:.2f}", now_unix, "" if ntp is None else ntp])
         return Gst.FlowReturn.OK
 
     pipe.get_by_name("sink").connect("new-sample", on_sample)
@@ -221,7 +246,11 @@ def run(port: int, outdir: str, duration: float, jb_latency_ms: int = 100, synth
     summary = {"rtx": rtx, "jb_latency_ms": jb_latency_ms,
                "rtx_requests": e.get_property("num-rtx-requests") if e else 0,
                "rtx_packets_received": e.get_property("num-rtx-packets") if e else 0,
-               "rtx_packets_associated": e.get_property("num-rtx-assoc-packets") if e else 0}
+               "rtx_packets_associated": e.get_property("num-rtx-assoc-packets") if e else 0,
+               "fec": fec}
+    fd = state["fecdec"]
+    if fd is not None:
+        summary.update({"fec_recovered": fd.get_property("recovered"), "fec_unrecovered": fd.get_property("unrecovered")})
     pipe.set_state(Gst.State.NULL)
     for f in (pk_f, fr_f, jb_f, ev_f):
         f.close()
@@ -242,11 +271,12 @@ def main():
     ap.add_argument("--jb-latency", type=int, default=100)
     ap.add_argument("--real-source", action="store_true", help="disable barcode readout")
     ap.add_argument("--no-rtx", action="store_true", help="disable NACK/retransmission (sensitivity condition)")
+    ap.add_argument("--fec", action="store_true", help="enable the ULP-FEC decoder (sender must use --fec)")
     ap.add_argument("--rtcp-in", type=int, default=None, help="local RTCP port (default port+1)")
     ap.add_argument("--rtcp-out", type=int, default=None, help="sender's RTCP port for RR/NACK (default port-1)")
     a = ap.parse_args()
     run(a.port, a.out, a.duration, a.jb_latency, synthetic=not a.real_source, rtx=not a.no_rtx,
-        rtcp_in=a.rtcp_in, rtcp_out=a.rtcp_out)
+        rtcp_in=a.rtcp_in, rtcp_out=a.rtcp_out, fec=a.fec)
 
 
 if __name__ == "__main__":

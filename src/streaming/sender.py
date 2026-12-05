@@ -36,7 +36,7 @@ import numpy as np  # noqa: E402
 from .synthetic import H, W, make_frame  # noqa: E402
 
 FPS = 25
-PT, RTX_PT = 96, 97
+PT, RTX_PT, FEC_PT = 96, 97, 100
 # How long sent packets stay available for retransmission. Must exceed the longest RTT
 # studied (T5 GEO: ~0.7 s). The packet-count limit is switched off: its default (100 packets)
 # holds only ~0.1 s of video at 8 Mbps, which silently disabled RTX on high-RTT tiers.
@@ -84,12 +84,24 @@ def make_rtx_sender(rtx: bool):
     return request_aux_sender, state
 
 
-def build(port: int, kbps: int, gop: int, rtcp_out: int, rtcp_in: int, rtx: bool):
+def build(port: int, kbps: int, gop: int, rtcp_out: int, rtcp_in: int, rtx: bool, fec_pct: int = 0):
     pipe = Gst.Pipeline.new("sender")
     rb = Gst.ElementFactory.make("rtpbin", "rb")
     Gst.util_set_object_arg(rb, "rtp-profile", "avpf")
+    # RTCP sender reports map RTP timestamps to the sender's NTP wall clock at *capture* time,
+    # so the receiver can compute end-to-end delay without any sender-side log
+    rb.set_property("rtcp-sync-send-time", False)
     aux, rtx_state = make_rtx_sender(rtx)
     rb.connect("request-aux-sender", aux)
+    if fec_pct > 0:  # ULP-FEC (RFC 5109), secondary factor: parity packets on the same forward path
+        def request_fec_encoder(_rb, _session):
+            enc = Gst.ElementFactory.make("rtpulpfecenc")
+            enc.set_property("pt", FEC_PT)
+            enc.set_property("percentage", fec_pct)
+            enc.set_property("multipacket", True)
+            return enc
+
+        rb.connect("request-fec-encoder", request_fec_encoder)
     pipe.add(rb)
     enc = _bin(
         f"appsrc name=src is-live=true format=time do-timestamp=false "
@@ -112,11 +124,11 @@ def build(port: int, kbps: int, gop: int, rtcp_out: int, rtcp_in: int, rtx: bool
 
 
 def run(source: str, port: int, kbps: int, n: int | None, manifest: str, gop: int = 25,
-        rtcp_out: int | None = None, rtcp_in: int | None = None, rtx: bool = True):
+        rtcp_out: int | None = None, rtcp_in: int | None = None, rtx: bool = True, fec_pct: int = 0):
     Gst.init(None)
     rtcp_out = rtcp_out or port + 3  # receiver's RTCP port (RTP port + 2 + 1 by convention here)
     rtcp_in = rtcp_in or port + 1
-    pipe, rtx_state = build(port, kbps, gop, rtcp_out, rtcp_in, rtx)
+    pipe, rtx_state = build(port, kbps, gop, rtcp_out, rtcp_in, rtx, fec_pct)
     src = pipe.get_by_name("src")
     n_rtp = [0]
 
@@ -157,7 +169,7 @@ def run(source: str, port: int, kbps: int, n: int | None, manifest: str, gop: in
     os.makedirs(os.path.dirname(os.path.abspath(manifest)), exist_ok=True)
     with open(manifest, "w") as fh:
         json.dump({"sender_t0_monotonic": t0, "frames_sent": sent, "rtp_packets_sent": n_rtp[0],
-                   "rtx": rtx, **rtx_stats, "fps": FPS, "kbps": kbps, "gop": gop,
+                   "rtx": rtx, "fec_pct": fec_pct, **rtx_stats, "fps": FPS, "kbps": kbps, "gop": gop,
                    "source": source, "gst": Gst.version_string()}, fh, indent=2)
 
 
@@ -171,9 +183,10 @@ def main():
     ap.add_argument("--frames", type=int, default=None)
     ap.add_argument("--gop", type=int, default=25)
     ap.add_argument("--no-rtx", action="store_true", help="disable retransmission (sensitivity condition)")
+    ap.add_argument("--fec", type=int, default=0, metavar="PCT", help="ULP-FEC overhead percentage (0 = off; secondary factor)")
     ap.add_argument("--manifest", required=True)
     a = ap.parse_args()
-    run(a.source, a.port, a.kbps, a.frames, a.manifest, a.gop, a.rtcp_out, a.rtcp_in, rtx=not a.no_rtx)
+    run(a.source, a.port, a.kbps, a.frames, a.manifest, a.gop, a.rtcp_out, a.rtcp_in, rtx=not a.no_rtx, fec_pct=a.fec)
 
 
 if __name__ == "__main__":

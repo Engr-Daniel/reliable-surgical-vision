@@ -14,7 +14,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from .receiver_features import n1_features, n2_features, v1_features
+from .receiver_features import e2e_delay_ntp, n1_features, n2_features, v1_features
 from .temporal_pixel import feat_drift, flow_features
 
 KEYS = ["step", "tick", "t_s", "src_idx_shown", "src_idx_due"]
@@ -65,7 +65,11 @@ def step_table(taps: pd.DataFrame, ticks: pd.DataFrame, frames: pd.DataFrame, pa
     # N1 / N2: receiver transport logs
     add("n1", n1_features(packets, taps["t_s"].to_numpy(), window_s))
     n2 = n2_features(ticks, jb, events, packets, window_s)
+    # e2e delay from display_ticks uses the sender manifest clock, so it is dropped; the feature
+    # comes from the receiver-side RTCP-SR mapping instead (NaN before the first report)
     add("n2", n2.drop(columns=[c for c in ("e2e_delay_ms",) if c in n2]), k)
+    if "capture_ntp_ns" in frames:
+        out["n2_e2e_delay_ms"] = e2e_delay_ntp(ticks, frames)[k]
     # V0: model outputs
     if v0 is not None:
         add("v0", v0)

@@ -62,6 +62,9 @@ def test_feat_drift():
 
 
 def test_q2err_crossfit_learns_and_never_sees_its_own_procedure():
+    import torch
+
+    torch.set_num_threads(1)  # tiny model: extra threads only add contention (seen: 10 s -> 10 min under load)
     g = np.random.default_rng(0)
     n, groups = 160, np.repeat(np.arange(8), 20)
     cur = g.integers(60, 200, (n, 32, 48, 3)).astype(np.uint8)
@@ -135,3 +138,21 @@ def test_standardiser_uses_training_statistics_and_flags_missing():
     z = s.transform(te, run_col="run")
     assert z["x"].tolist() == pytest.approx([0.0, 8.0, 8.0])  # leading gap -> train mean; then carried forward
     assert z["x_missing"].tolist() == [1.0, 0.0, 1.0]
+
+
+def test_e2e_delay_from_rtcp_ntp_mapping():
+    from src.features.receiver_features import NTP_UNIX_OFFSET_S, e2e_delay_ntp
+
+    n = 100
+    wall0 = 1.7e9  # receiver wall clock at monotonic 0
+    arr = np.arange(n) / 25 + 0.150  # each frame arrives 150 ms after capture
+    cap_unix = np.arange(n) / 25 + wall0
+    frames = pd.DataFrame({"arrival_s": arr, "src_idx": np.arange(n),
+                           "arrival_unix_ns": ((arr + wall0) * 1e9).astype(np.int64),
+                           "capture_ntp_ns": ((cap_unix + NTP_UNIX_OFFSET_S) * 1e9)})
+    frames.loc[:9, "capture_ntp_ns"] = np.nan  # no sender report yet
+    ticks = display_ticks(frames, playout_ms=40)
+    e = e2e_delay_ntp(ticks, frames)
+    shown = ticks["decoded_row"].to_numpy() >= 10
+    assert np.allclose(e[shown], 190.0, atol=1.0)  # 150 ms network + 40 ms playout
+    assert np.isnan(e[~shown & (ticks["decoded_row"].to_numpy() >= 0)]).all()

@@ -14,7 +14,7 @@ import pandas as pd
 
 FPS = 25
 RTP_PER_FRAME = 90000 // FPS
-MEDIA_PT, RTX_PT = 96, 97
+MEDIA_PT, RTX_PT, FEC_PT = 96, 97, 100
 
 
 # ---------------------------------------------------------------- N1 (network)
@@ -26,7 +26,7 @@ def n1_features(packets: pd.DataFrame, tick_t: np.ndarray, window_s: float = 1.0
     therefore *network* loss before recovery; what RTX recovered is in N2. Received
     bitrate counts every byte that arrived, retransmissions included."""
     allp = packets.sort_values("arrival_s").reset_index(drop=True)
-    p = allp[allp["pt"] != RTX_PT].reset_index(drop=True) if "pt" in allp else allp
+    p = allp[allp["pt"] == MEDIA_PT].reset_index(drop=True) if "pt" in allp else allp  # no RTX, no FEC
     t = p["arrival_s"].to_numpy(float)
     t_all = allp["arrival_s"].to_numpy(float)
     seq = p["seq"].to_numpy(np.int64)
@@ -131,3 +131,22 @@ def v1_features(thumbs_per_tick: np.ndarray, window_s: float = 1.0) -> pd.DataFr
                        "blur_lap_var": blur, "grad_energy": blk})
     df["freeze_px_W"] = df["freeze_px"].rolling(int(window_s * FPS), min_periods=1).mean()
     return df
+
+
+# ---------------------------------------------------------------- N2 end-to-end delay (RTCP SR)
+NTP_UNIX_OFFSET_S = 2208988800  # seconds from 1900-01-01 (NTP epoch) to 1970-01-01 (Unix epoch)
+
+
+def e2e_delay_ntp(ticks: pd.DataFrame, frames: pd.DataFrame) -> np.ndarray:
+    """End-to-end delay (ms) of the frame displayed at each tick, from receiver-side data only:
+    display time on the receiver wall clock minus the frame's capture time on the sender's NTP
+    clock (recovered by rtpbin from RTCP sender reports). Assumes synchronised clocks (NTP/PTP).
+    NaN until the first sender report has been received."""
+    if "capture_ntp_ns" not in frames or "arrival_unix_ns" not in frames:
+        return np.full(len(ticks), np.nan)
+    wall_minus_mono = float(np.median(frames["arrival_unix_ns"].to_numpy(float) / 1e9 - frames["arrival_s"].to_numpy(float)))
+    tick_unix = ticks["t_s"].to_numpy(float) + wall_minus_mono
+    row = ticks["decoded_row"].to_numpy()
+    cap = frames["capture_ntp_ns"].to_numpy(float)
+    cap_unix = np.where(row >= 0, cap[np.maximum(row, 0)] / 1e9 - NTP_UNIX_OFFSET_S, np.nan)
+    return (tick_unix - cap_unix) * 1000.0
