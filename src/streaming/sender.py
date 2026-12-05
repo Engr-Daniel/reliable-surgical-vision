@@ -84,7 +84,8 @@ def make_rtx_sender(rtx: bool):
     return request_aux_sender, state
 
 
-def build(port: int, kbps: int, gop: int, rtcp_out: int, rtcp_in: int, rtx: bool, fec_pct: int = 0):
+def build(port: int, kbps: int, gop: int, rtcp_out: int, rtcp_in: int, rtx: bool, fec_pct: int = 0,
+          host: str = "127.0.0.1"):
     pipe = Gst.Pipeline.new("sender")
     rb = Gst.ElementFactory.make("rtpbin", "rb")
     Gst.util_set_object_arg(rb, "rtp-profile", "avpf")
@@ -94,14 +95,8 @@ def build(port: int, kbps: int, gop: int, rtcp_out: int, rtcp_in: int, rtx: bool
     aux, rtx_state = make_rtx_sender(rtx)
     rb.connect("request-aux-sender", aux)
     if fec_pct > 0:  # ULP-FEC (RFC 5109), secondary factor: parity packets on the same forward path
-        def request_fec_encoder(_rb, _session):
-            enc = Gst.ElementFactory.make("rtpulpfecenc")
-            enc.set_property("pt", FEC_PT)
-            enc.set_property("percentage", fec_pct)
-            enc.set_property("multipacket", True)
-            return enc
-
-        rb.connect("request-fec-encoder", request_fec_encoder)
+        rb.set_property("fec-encoders", Gst.Structure.new_from_string(
+            f'fec,0="rtpulpfecenc\\ pt\\={FEC_PT}\\ percentage\\={fec_pct}\\ multipacket\\=true";'))
     pipe.add(rb)
     enc = _bin(
         f"appsrc name=src is-live=true format=time do-timestamp=false "
@@ -111,8 +106,8 @@ def build(port: int, kbps: int, gop: int, rtcp_out: int, rtcp_in: int, rtx: bool
         f"option-string=\"nal-hrd=cbr:vbv-maxrate={kbps}:vbv-bufsize={kbps // 2}\" ! "
         f"video/x-h264,profile=constrained-baseline ! "
         f"rtph264pay mtu=1200 config-interval=1 pt={PT} timestamp-offset=0 seqnum-offset=0")
-    rtp_out = _bin(f"identity name=count ! udpsink host=127.0.0.1 port={port} sync=false async=false buffer-size=8388608")
-    rtcp_tx = _bin(f"udpsink host=127.0.0.1 port={rtcp_out} sync=false async=false")
+    rtp_out = _bin(f"identity name=count ! udpsink host={host} port={port} sync=false async=false buffer-size=8388608")
+    rtcp_tx = _bin(f"udpsink host={host} port={rtcp_out} sync=false async=false")
     rtcp_rx = _bin(f"udpsrc port={rtcp_in}")
     for b in (enc, rtp_out, rtcp_tx, rtcp_rx):
         pipe.add(b)
@@ -124,11 +119,12 @@ def build(port: int, kbps: int, gop: int, rtcp_out: int, rtcp_in: int, rtx: bool
 
 
 def run(source: str, port: int, kbps: int, n: int | None, manifest: str, gop: int = 25,
-        rtcp_out: int | None = None, rtcp_in: int | None = None, rtx: bool = True, fec_pct: int = 0):
+        rtcp_out: int | None = None, rtcp_in: int | None = None, rtx: bool = True, fec_pct: int = 0,
+        host: str = "127.0.0.1"):
     Gst.init(None)
     rtcp_out = rtcp_out or port + 3  # receiver's RTCP port (RTP port + 2 + 1 by convention here)
     rtcp_in = rtcp_in or port + 1
-    pipe, rtx_state = build(port, kbps, gop, rtcp_out, rtcp_in, rtx, fec_pct)
+    pipe, rtx_state = build(port, kbps, gop, rtcp_out, rtcp_in, rtx, fec_pct, host)
     src = pipe.get_by_name("src")
     n_rtp = [0]
 
@@ -177,6 +173,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--source", default="synthetic")
     ap.add_argument("--port", type=int, required=True, help="forward RTP destination (relay or receiver)")
+    ap.add_argument("--host", default="127.0.0.1", help="destination address (receiver namespace for NetEm runs)")
     ap.add_argument("--rtcp-out", type=int, default=None, help="receiver RTCP port (default port+3)")
     ap.add_argument("--rtcp-in", type=int, default=None, help="local port for receiver RTCP/NACK (default port+1)")
     ap.add_argument("--kbps", type=int, required=True)
@@ -186,7 +183,8 @@ def main():
     ap.add_argument("--fec", type=int, default=0, metavar="PCT", help="ULP-FEC overhead percentage (0 = off; secondary factor)")
     ap.add_argument("--manifest", required=True)
     a = ap.parse_args()
-    run(a.source, a.port, a.kbps, a.frames, a.manifest, a.gop, a.rtcp_out, a.rtcp_in, rtx=not a.no_rtx, fec_pct=a.fec)
+    run(a.source, a.port, a.kbps, a.frames, a.manifest, a.gop, a.rtcp_out, a.rtcp_in, rtx=not a.no_rtx, fec_pct=a.fec,
+        host=a.host)
 
 
 if __name__ == "__main__":

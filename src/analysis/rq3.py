@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 
@@ -24,21 +25,64 @@ LOSS_CONDS = ("C-loss0p5", "C-loss1", "C-loss2", "C-loss4")
 COMP_CONDS = ("C-bw8", "C-bw4", "C-bw2", "C-bw1")
 
 
+def ffmpeg_bin() -> str:
+    """ffmpeg used for VMAF: $RSV_FFMPEG if set (e.g. a static build with libvmaf), else ffmpeg on PATH."""
+    return os.environ.get("RSV_FFMPEG", "ffmpeg")
+
+
 def has_libvmaf() -> bool:
-    if not shutil.which("ffmpeg"):
+    if not shutil.which(ffmpeg_bin()):
         return False
-    out = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True).stdout
+    out = subprocess.run([ffmpeg_bin(), "-hide_banner", "-filters"], capture_output=True, text=True).stdout
     return any(line.split()[1:2] == ["libvmaf"] for line in out.splitlines() if len(line.split()) > 1)
 
 
-def vmaf(reference: str, distorted: str, log_json: str, width=854, height=480, fps=25) -> float:
-    """Mean VMAF of ``distorted`` against ``reference`` (both scaled to the study resolution)."""
+def vmaf(reference: str, distorted: str, log_json: str, width=854, height=480, fps=25, ref_start_frame: int = 0,
+         n_subsample: int = 1, threads: int = 4) -> float:
+    """Mean VMAF of ``distorted`` against ``reference`` from frame ``ref_start_frame`` on (both
+    scaled to the study resolution). ``n_subsample`` > 1 scores every n-th frame (faster)."""
     if not has_libvmaf():
-        raise RuntimeError("ffmpeg with libvmaf is required for RQ3 (see docker/Dockerfile)")
-    flt = (f"[0:v]fps={fps},scale={width}:{height}:flags=bicubic[d];[1:v]fps={fps},scale={width}:{height}:flags=bicubic[r];"
-           f"[d][r]libvmaf=log_fmt=json:log_path={log_json}:n_threads=4")
-    subprocess.run(["ffmpeg", "-v", "error", "-i", distorted, "-i", reference, "-lavfi", flt, "-f", "null", "-"], check=True)
+        raise RuntimeError("ffmpeg with libvmaf is required for RQ3 (set RSV_FFMPEG or see docker/Dockerfile)")
+    flt = (f"[0:v]setpts=PTS-STARTPTS,scale={width}:{height}:flags=bicubic,format=yuv420p[d];"
+           f"[1:v]trim=start_frame={ref_start_frame},setpts=PTS-STARTPTS,scale={width}:{height}:flags=bicubic,format=yuv420p[r];"
+           f"[d][r]libvmaf=log_fmt=json:log_path={log_json}:n_threads={threads}:n_subsample={n_subsample}:shortest=1")
+    subprocess.run([ffmpeg_bin(), "-v", "error", "-r", str(fps), "-i", distorted, "-r", str(fps), "-i", reference,
+                    "-lavfi", flt, "-f", "null", "-"], check=True)
     return float(json.load(open(log_json))["pooled_metrics"]["vmaf"]["mean"])
+
+
+def display_vmaf(received_video: str, ticks, source_video: str, workdir: str, width=854, height=480, fps=25,
+                 n_subsample: int = 1) -> dict:
+    """VMAF of what the viewer saw: the 25 Hz display sequence (held frames repeated during
+    freezes, from the timestamp-scheduled display model) against the source frames that were
+    *due* at each tick. Freezes and lateness therefore lower VMAF, not only coding artefacts.
+    ``received_video``: the receiver's lossless decoded video (one frame per decoded frame,
+    frames.csv order)."""
+    import cv2
+    import numpy as np
+
+    os.makedirs(workdir, exist_ok=True)
+    rows = ticks["decoded_row"].to_numpy()
+    first = int(np.flatnonzero(rows >= 0)[0])
+    src_due0 = int(ticks["src_due"].to_numpy()[first])  # reference = the frame due at the first scored tick
+    disp = os.path.join(workdir, "display.mkv")
+    enc = subprocess.Popen([ffmpeg_bin(), "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}",
+                            "-r", str(fps), "-i", "-", "-c:v", "ffv1", disp], stdin=subprocess.PIPE)
+    cap = cv2.VideoCapture(received_video)
+    cur_row, frame = -1, None
+    for r in rows[first:]:
+        while cur_row < r:
+            ok, f = cap.read()
+            if not ok:
+                break
+            frame, cur_row = cv2.resize(f, (width, height)) if f.shape[:2] != (height, width) else f, cur_row + 1
+        enc.stdin.write(frame.tobytes())
+    enc.stdin.close()
+    enc.wait()
+    score = vmaf(source_video, disp, os.path.join(workdir, "vmaf.json"), width, height, fps, ref_start_frame=src_due0,
+                 n_subsample=n_subsample)
+    os.remove(disp)
+    return {"vmaf_mean": score, "ticks_scored": int(len(rows) - first), "ref_start_frame": src_due0}
 
 
 def sustained_failure_rate(table: pd.DataFrame, min_len: int = 2) -> pd.DataFrame:

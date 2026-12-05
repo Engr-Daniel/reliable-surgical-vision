@@ -54,9 +54,22 @@ RTX_CAPS = f"application/x-rtp,media=video,clock-rate=90000,encoding-name=RTX,pa
 FEC_CAPS = f"application/x-rtp,media=video,clock-rate=90000,encoding-name=ULPFEC,payload={FEC_PT}"
 
 
+def _find(bin_: Gst.Bin, factory: str):
+    """First element made by ``factory`` anywhere inside ``bin_``."""
+    it = bin_.iterate_recurse()
+    while True:
+        res, el = it.next()
+        if res != Gst.IteratorResult.OK:
+            return None
+        f = el.get_factory()
+        if f is not None and f.get_name() == factory:
+            return el
+
+
 def run(port: int, outdir: str, duration: float, jb_latency_ms: int = 100, synthetic: bool = True,
         thumbs: bool = True, rtx: bool = True, rtcp_in: int | None = None, rtcp_out: int | None = None,
-        save_frames: bool = True, jpeg_quality: int = 90, fec: bool = False):
+        save_frames: bool = True, jpeg_quality: int = 90, fec: bool = False, save_video: str | None = None,
+        rtcp_host: str = "127.0.0.1"):
     Gst.init(None)
     os.makedirs(outdir, exist_ok=True)
     rtcp_in = rtcp_in or port + 1
@@ -94,25 +107,29 @@ def run(port: int, outdir: str, duration: float, jb_latency_ms: int = 100, synth
     rb.connect("request-aux-receiver", request_aux_receiver)
     rb.connect("new-jitterbuffer", new_jitterbuffer)
     if fec:
-        def request_fec_decoder(_rb, session):
-            storage = _rb.emit("get-storage", session)
-            storage.set_property("size-time", FEC_STORAGE_MS * Gst.MSECOND)
-            dec = Gst.ElementFactory.make("rtpulpfecdec", "fecdec")
-            dec.set_property("storage", storage)
-            dec.set_property("pt", FEC_PT)
-            state["fecdec"] = dec
-            return dec
+        # Declared through rtpbin's fec-decoders property: rtpbin then wires its own packet storage
+        # into the decoder. (Creating the decoder in a Python signal handler and passing it the
+        # storage object crashed GStreamer at teardown.) The storage keeps FEC_STORAGE_MS of packets.
+        rb.set_property("fec-decoders", Gst.Structure.new_from_string(f'fec,0="rtpulpfecdec\\ pt\\={FEC_PT}";'))
 
-        rb.connect("request-fec-decoder", request_fec_decoder)
+        def new_storage(_rb, storage, _session):
+            storage.set_property("size-time", FEC_STORAGE_MS * Gst.MSECOND)
+
+        rb.connect("new-storage", new_storage)
 
     rtp_in = Gst.parse_bin_from_description(
         f"udpsrc name=udp port={port} caps=\"application/x-rtp,media=video,clock-rate=90000\" buffer-size=4194304", True)
     rtcp_rx = Gst.parse_bin_from_description(f"udpsrc port={rtcp_in}", True)
-    rtcp_tx = Gst.parse_bin_from_description(f"udpsink host=127.0.0.1 port={rtcp_out} sync=false async=false", True)
+    rtcp_tx = Gst.parse_bin_from_description(f"udpsink host={rtcp_host} port={rtcp_out} sync=false async=false", True)
+    # RQ3 runs also keep the decoded video losslessly (x264, constant quantiser 0) for VMAF; one frame per decoded
+    # frame, in the same order as frames.csv. Deleted after VMAF is computed.
+    tee_video = (f"t. ! queue max-size-buffers=0 max-size-time=0 max-size-bytes=0 ! videoconvert ! video/x-raw,format=I420 ! "
+                 f"x264enc pass=quant quantizer=0 speed-preset=ultrafast tune=zerolatency key-int-max=250 ! matroskamux ! "
+                 f"filesink location={save_video} sync=false async=false") if save_video else ""
     dec = Gst.parse_bin_from_description(
-        f"rtph264depay name=depay ! h264parse ! avdec_h264 name=dec ! "
-        f"videoconvert ! video/x-raw,format=BGRx,width={W},height={H} ! "
-        f"appsink name=sink emit-signals=true sync=false max-buffers=200 drop=false", True)
+        f"rtph264depay name=depay ! h264parse ! avdec_h264 name=dec ! tee name=t "
+        f"t. ! queue ! videoconvert ! video/x-raw,format=BGRx,width={W},height={H} ! "
+        f"appsink name=sink emit-signals=true sync=false max-buffers=200 drop=false {tee_video}", True)
     for b in (rtp_in, rtcp_rx, rtcp_tx, dec):
         pipe.add(b)
     assert rtp_in.link_pads("src", rb, "recv_rtp_sink_0")
@@ -123,6 +140,14 @@ def run(port: int, outdir: str, duration: float, jb_latency_ms: int = 100, synth
         name = pad.get_name()
         if name.startswith(f"recv_rtp_src_0_") and name.endswith(f"_{PT}") and not dec.get_static_pad("sink").is_linked():
             pad.link(dec.get_static_pad("sink"))
+        elif name.startswith("recv_rtp_src_"):
+            # any other payload (e.g. FEC packets passed through): an unlinked pad returns
+            # NOT_LINKED upstream, which stops udpsrc and silently ends the whole stream
+            sink = Gst.ElementFactory.make("fakesink")
+            sink.set_property("sync", False)
+            pipe.add(sink)
+            sink.sync_state_with_parent()
+            pad.link(sink.get_static_pad("sink"))
 
     rb.connect("pad-added", on_pad_added)
 
@@ -242,14 +267,18 @@ def run(port: int, outdir: str, duration: float, jb_latency_ms: int = 100, synth
     with open(os.path.join(outdir, "receiver_t_ref.txt"), "w") as fh:
         fh.write(f"{t_ref:.9f}\n")
     loop.run()
+    if save_video:  # finalise the Matroska file (index, duration) before tearing down
+        pipe.send_event(Gst.Event.new_eos())
+        pipe.get_bus().timed_pop_filtered(10 * Gst.SECOND, Gst.MessageType.EOS | Gst.MessageType.ERROR)
     e = state["rtxrecv"]
     summary = {"rtx": rtx, "jb_latency_ms": jb_latency_ms,
                "rtx_requests": e.get_property("num-rtx-requests") if e else 0,
                "rtx_packets_received": e.get_property("num-rtx-packets") if e else 0,
                "rtx_packets_associated": e.get_property("num-rtx-assoc-packets") if e else 0,
-               "fec": fec}
-    fd = state["fecdec"]
+               "fec": fec, "fec_decoder_found": False}
+    fd = _find(rb, "rtpulpfecdec") if fec else None
     if fd is not None:
+        summary["fec_decoder_found"] = True
         summary.update({"fec_recovered": fd.get_property("recovered"), "fec_unrecovered": fd.get_property("unrecovered")})
     pipe.set_state(Gst.State.NULL)
     for f in (pk_f, fr_f, jb_f, ev_f):
@@ -272,11 +301,14 @@ def main():
     ap.add_argument("--real-source", action="store_true", help="disable barcode readout")
     ap.add_argument("--no-rtx", action="store_true", help="disable NACK/retransmission (sensitivity condition)")
     ap.add_argument("--fec", action="store_true", help="enable the ULP-FEC decoder (sender must use --fec)")
+    ap.add_argument("--save-video", default=None, help="also write the decoded video losslessly (RQ3 VMAF)")
+    ap.add_argument("--rtcp-host", default="127.0.0.1", help="sender address for RR/NACK (NetEm runs)")
     ap.add_argument("--rtcp-in", type=int, default=None, help="local RTCP port (default port+1)")
     ap.add_argument("--rtcp-out", type=int, default=None, help="sender's RTCP port for RR/NACK (default port-1)")
     a = ap.parse_args()
     run(a.port, a.out, a.duration, a.jb_latency, synthetic=not a.real_source, rtx=not a.no_rtx,
-        rtcp_in=a.rtcp_in, rtcp_out=a.rtcp_out, fec=a.fec)
+        rtcp_in=a.rtcp_in, rtcp_out=a.rtcp_out, fec=a.fec, save_video=a.save_video,
+        rtcp_host=a.rtcp_host)
 
 
 if __name__ == "__main__":

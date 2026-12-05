@@ -25,7 +25,10 @@ def model_taps(ticks: pd.DataFrame, every: int = FPS) -> pd.DataFrame:
     if first.empty:
         raise ValueError("no frame was ever displayed")
     k0 = int(first.iloc[0])
-    src0 = int(ticks.loc[k0, "src_idx"]) - k0  # tick k is due to show frame src0 + k
+    if "src_due" in ticks and (ticks["src_due"] >= 0).all():
+        due = ticks["src_due"].to_numpy()
+    else:  # older tick tables: assume the first shown frame was due at its tick
+        due = int(ticks.loc[k0, "src_idx"]) - k0 + ticks["tick"].to_numpy()
     sel = ticks[(ticks["tick"] >= k0) & ((ticks["tick"] - k0) % every == 0)].copy()
     out = pd.DataFrame({
         "step": np.arange(len(sel)),
@@ -33,7 +36,7 @@ def model_taps(ticks: pd.DataFrame, every: int = FPS) -> pd.DataFrame:
         "t_s": sel["t_s"].to_numpy(),
         "decoded_row": sel["decoded_row"].to_numpy(),
         "src_idx_shown": sel["src_idx"].to_numpy(),
-        "src_idx_due": src0 + sel["tick"].to_numpy(),
+        "src_idx_due": due[sel.index.to_numpy()],
     })
     out["lag_frames"] = out["src_idx_due"] - out["src_idx_shown"]
     return out

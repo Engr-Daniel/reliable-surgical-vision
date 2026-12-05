@@ -40,7 +40,7 @@ DECODE_MARGIN_MS = 40.0
 
 
 def run_condition(cid: str, seconds: int, raw: str, seed: int, base_port: int, rtx: bool = True,
-                  jb_latency_ms: int = 100, fec_pct: int = 0, source: str = "synthetic") -> str:
+                  jb_latency_ms: int = 100, fec_pct: int = 0, source: str = "synthetic", save_video: bool = False) -> str:
     cond = ALL[cid]
     d = os.path.join(raw, cid)
     os.makedirs(d, exist_ok=True)
@@ -53,9 +53,10 @@ def run_condition(cid: str, seconds: int, raw: str, seed: int, base_port: int, r
     fec_rx = ["--fec"] if fec_pct > 0 else []
     fec_tx = ["--fec", str(fec_pct)] if fec_pct > 0 else []
     real = [] if source == "synthetic" else ["--real-source"]
+    vid = ["--save-video", os.path.join(d, "rx", "received.mkv")] if save_video else []
     env = dict(os.environ, PYTHONPATH=ROOT)
     rx = subprocess.Popen([PY, "-m", "src.streaming.receiver", "--port", str(rp), "--out", os.path.join(d, "rx"),
-                           "--duration", f"{dur:.1f}", "--rtcp-in", str(rp + 1), "--rtcp-out", str(lp + 1), "--jb-latency", str(jb_latency_ms), *no_rtx, *fec_rx, *real],
+                           "--duration", f"{dur:.1f}", "--rtcp-in", str(rp + 1), "--rtcp-out", str(lp + 1), "--jb-latency", str(jb_latency_ms), *no_rtx, *fec_rx, *real, *vid],
                           cwd=ROOT, env=env)
     relay = subprocess.Popen([PY, "-m", "src.network.relay", "--cond", cid, "--seed", str(seed), "--listen", str(lp),
                               "--target", str(rp), "--fate-csv", os.path.join(d, "manifest", "fate.csv"),

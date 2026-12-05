@@ -11,7 +11,7 @@ When surgical video crosses a network to reach a remote surgeon (or an AI model)
 | **Status** | Phase 0 complete (M0). Phase 1 deliverables complete: gap validated, study pre-registered and specified (M1 pending author sign-off). Phase 2 next. |
 | **Evidence base** | 179 coded sources across surgical CV, datasets, distribution shift, reliable inference, telesurgery networking and adjacent fields |
 | **Primary question** | Does network-side information improve failure detection for surgical AI beyond what is visible in the received video? |
-| **Experiments** | No clinical data yet. The study is [pre-registered](research/integrated-study/preregistration.md); the media pipeline and analysis code are built and [validated on synthetic video](experiments/pilots/pipeline-synthetic/). |
+| **Experiments** | No clinical data yet. The study is [pre-registered](research/integrated-study/preregistration.md); the media pipeline is built and [validated on synthetic video](experiments/pilots/pipeline-synthetic/), and the complete pre-registered analysis has been [dry-run on simulated data](experiments/dry-run/) (planted effect found, null stays null, 0/20 false positives). |
 
 ---
 

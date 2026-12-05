@@ -337,3 +337,15 @@ M1 is code-complete and tested (13 data tests; 51 in total). It runs on real dat
 - Live demo (T0 and T4, RTX on, 30 s): N1/N2 respond clearly at T4, while pixel features barely move because RTX keeps damage from reaching the pixels.
 - `e2e_delay_ms` is excluded from features until the receiver can compute it without the sender manifest (RTCP SR clock mapping).
 - Tests: 13 new, 100 in total.
+
+## 2026-12-05 — Everything not blocked by the author: analysis pipeline, delay, orchestration
+
+- **Analysis pipeline (P2.7):** cross-fitted monitors (logistic primary, GBM secondary; hyperparameters and window W by inner grouped CV on training folds), H1a/H1b with BCa, Holm and bands, H1c lead time, H1d leave-one-tier-out, nominal-quality subgroup, transition-relaxed sensitivity, H2a/H2b, H3 at matched VMAF. Mapping and 11 implementation choices for the author: `research/integrated-study/analysis-code.md`.
+- **Dry run on simulated data:** effect scenario detected (ΔAUROC 0.0165 [0.0153, 0.0179]); null scenario not (−0.0003); 0/20 false positives across independent null datasets. Results: `experiments/dry-run/`.
+- **Receiver-side end-to-end delay** from RTCP sender reports (capture NTP time per frame); agrees with the manifest-based delay to a constant 1.5–4 ms.
+- **RQ3 VMAF:** the receiver can store the decoded video losslessly; `display_vmaf` scores the 25 Hz display sequence (held frames repeated) against the due source frames with libvmaf (static ffmpeg build). A first version used the wrong reference frame (off by one at start-up; T0 scored 69 instead of 91). Fixed by adding the scheduled `src_due` index to the display model, which also corrected the lag reported by `model_taps`.
+- **Orchestrator** (`scripts/run_study_streams.py`): resumable parallel jobs, per-job validation, re-stream once then drop and log; contention check. Two parallel file-sourced streams pass on the 2-core sandbox; the synthetic generator is too CPU-heavy to use for the check.
+- **NetEm topology:** sender and receiver in two network namespaces over a veth pair, with `tbf` + `netem` on the sender's egress; plumbing verified with T0; the cross-check script is ready for a host with `sch_netem`.
+- **ULP-FEC:** the sender side works; receiver-side recovery is not achieved yet (a decoder created in Python crashed at teardown; the `fec-decoders` property did not instantiate one). Found on the way: an unlinked rtpbin pad (here, the FEC payload) silently stopped the whole stream; all other payloads now go to a fakesink.
+- **Container:** `docker/Dockerfile` (Ubuntu 24.04, GStreamer 1.24.2, static ffmpeg with libvmaf, clean venv); not built yet.
+- Tests: 12 new, 112 in total.

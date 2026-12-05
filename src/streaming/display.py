@@ -66,13 +66,16 @@ def display_ticks(frames: pd.DataFrame, n_ticks: int | None = None, playout_ms: 
             row = np.array([(np.flatnonzero(sidx[:h] <= d)[-1] if h and (sidx[:h] <= d).any() else -1)
                             for h, d in zip(hi, due)])
     src = np.where(row >= 0, sidx[np.maximum(row, 0)], -1)
+    # frame each tick is due to show (scheduled mode); the newest-frame mode has no schedule
+    due_col = sidx[0] + np.arange(n_ticks) if mode == "scheduled" else np.full(n_ticks, -1)
     new = np.r_[row[0] >= 0, row[1:] != row[:-1]]
     since = np.zeros(n_ticks, int)
     for k in range(1, n_ticks):
         since[k] = 0 if new[k] else since[k - 1] + 1
     out = pd.DataFrame({"tick": np.arange(n_ticks), "t_s": t, "src_idx": src, "new_frame": new,
                         # start-up ticks before the first frame hold nothing, so they are not freezes
-                        "is_freeze_decoder": ~new & (row >= 0), "frames_since_new": since, "decoded_row": row})
+                        "is_freeze_decoder": ~new & (row >= 0), "frames_since_new": since, "decoded_row": row,
+                        "src_due": due_col})
     if sender_t0 is not None and receiver_t_ref is not None:
         capture_abs = sender_t0 + out["src_idx"].to_numpy() / FPS
         display_abs = receiver_t_ref + t

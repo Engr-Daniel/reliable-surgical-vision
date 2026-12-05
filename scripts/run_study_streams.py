@@ -116,8 +116,10 @@ def run_job(job: dict, slot: int) -> dict:
     return {**job, "status": "dropped", "attempts": attempts}
 
 
-def contention_check(n: int, out: str, seconds: int = 20) -> dict:
-    jobs = [dict(out=out, proc=i, cond="T0", rtx=True, fec=0, seed=1, seconds=seconds, source="synthetic") for i in range(n)]
+def contention_check(n: int, out: str, seconds: int = 20, source: str = "synthetic") -> dict:
+    """Use a real study video as ``source``: the synthetic generator costs more CPU per frame than
+    decoding a file, so it overstates the sender's load."""
+    jobs = [dict(out=out, proc=i, cond="T0", rtx=True, fec=0, seed=1, seconds=seconds, source=source) for i in range(n)]
     with ThreadPoolExecutor(n) as ex:
         res = list(ex.map(lambda a: run_job(*a), [(j, k) for k, j in enumerate(jobs)]))
     freezes = []
@@ -126,6 +128,7 @@ def contention_check(n: int, out: str, seconds: int = 20) -> dict:
         ticks = pd.read_csv(os.path.join(d, "ticks.csv")) if os.path.exists(os.path.join(d, "ticks.csv")) else None
         freezes.append(float(ticks["is_freeze_decoder"].mean()) if ticks is not None else float("nan"))
     r = {"parallel_streams": n, "freeze_frac_per_stream": freezes, "statuses": [x["status"] for x in res],
+         "failed_checks": [x["attempts"][-1] for x in res if x["status"] == "dropped"],
          "passed": bool(all(f == 0 for f in freezes))}
     print(json.dumps(r, indent=1))
     return r
@@ -143,10 +146,11 @@ def main():
     ap.add_argument("--workers", type=int, default=1)
     ap.add_argument("--seed", type=int, default=20261112)
     ap.add_argument("--contention-check", type=int, default=0, metavar="N")
+    ap.add_argument("--contention-source", default="synthetic", help="video file for the contention check")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     if a.contention_check:
-        contention_check(a.contention_check, a.out)
+        contention_check(a.contention_check, a.out, a.seconds or 20, a.contention_source)
         return
     jobs = []
     for p in parse_range(a.procs):
