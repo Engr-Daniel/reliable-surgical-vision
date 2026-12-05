@@ -62,3 +62,20 @@ All features are computed **causally**: at 1-fps step *t*, only information avai
 | Ablations | V0 only; V0+N1; V0+N2; N1+N2 only |
 
 All continuous features are standardised on training folds. Missing RTCP-derived values (no report yet) are carried forward, with an indicator.
+
+## 7. Implementation notes (P2.4, 2026-12-05)
+Code: `src/features/` (`receiver_features.py`, `model_features.py`, `model_tap.py`, `pixel_quality.py`, `niqe.py`, `temporal_pixel.py`, `q2err.py`, `assemble.py`). Tests: `tests/test_features.py`, `test_model_features.py`, `test_pixel_and_assembly.py`. End-to-end demo: `experiments/pilots/feature-table-synthetic/`.
+
+| Item | As implemented | Reason |
+|---|---|---|
+| Model tap | Receiver stores every decoded frame (448×252 JPEG, `decoded.pack`); step *t* = display tick 25·*t*; the model sees the frame that tick shows | Same resolution as the training frames (M1). Mapping in `model_tap.py` |
+| Label join | `src_idx_shown` (frame displayed, per pipeline-spec §5) is primary; `src_idx_due` (frame due in clinical time) is kept for a sensitivity analysis | They differ only when the display lags; the choice changes `F_t` only around phase transitions |
+| V0 windows | `change_rate_W` uses *W* in 1-fps model steps; default 2 steps (= the 2 s window) | V0 exists only at 1 fps, so 0.5 s and 1 s windows are not defined for it |
+| Temperature | One scalar fitted by NLL on clean 33–40 outputs, then frozen | Feature-spec §1 |
+| `blockiness`, `blur_lap_var` | Computed in the receiver on every decoded frame at **full resolution** (logged in `frames.csv`) | The codec's block grid is only aligned with the pixels at the decoded resolution |
+| `niqe` | NIQE with the pristine model **fitted on clean decoded training frames** (videos 1–32), 32-px patches at 448×252, two scales | The published NIQE model was fitted on everyday photographs; a laparoscopic pristine model makes the score mean "distance from clean surgical video" and uses training data only |
+| `flow_mag`, `flow_residual` | Farnebäck flow between consecutive display ticks on 160×90 thumbnails; residual after backward warping | Cheap enough for 25 Hz; a held frame gives zero motion and residual |
+| `q2err` | MobileNetV3-Small, 6-channel input (frame *t* and *t*−1), weighted BCE, BatchNorm statistics recomputed after training, cross-fitted by procedure | BN momentum 0.01 left eval-mode outputs near-constant after short training (caught by a test) |
+| N1 with RTX | Loss and jitter from media packets only; RTX recovery in N2 (`rtx_req_W`, `rtx_ok_frac_W`, `rtx_rtt_ms`) | See pipeline-spec §9 |
+| Not yet available | `e2e_delay_ms` (needs the capture timestamp at the receiver: RTCP sender-report clock mapping, not yet implemented; the current value uses the sender manifest and is therefore excluded from features), `concealed_frac` (not exposed by `avdec_h264`), RTCP-based `rtt_ms` and `ts_since_rtcp` | Excluded rather than computed from data a deployed receiver would not have |
+| Monitor input sets | Selected by column prefix (`v0_`, `v1_`, `n1_`, `n2_`) in `assemble.MONITOR_INPUTS`; keys are never features | Makes it impossible to hand a monitor a feature group it should not see |

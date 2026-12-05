@@ -11,7 +11,11 @@ Writes receiver-observable logs (no emulator ground truth is available here):
                arrival_s (receiver monotonic), seq, rtp_ts, bytes, pt, ssrc,
                osn (original sequence number for RTX packets; -1 otherwise)
   frames.csv   one row per decoded frame: arrival_s, pts_ns, rtp_ts, src_idx (= rtp_ts / 3600),
-               barcode_idx (synthetic source only; -1 otherwise)
+               barcode_idx (synthetic source only; -1 otherwise), and full-resolution pixel
+               measures blockiness and lap_var (V1)
+  decoded.pack/.idx.npy  every decoded frame as a 448x252 JPEG (FramePack; row i = frames.csv
+               row i). This is the model tap: the phase model reads the frame each 1-fps
+               display tick shows (src/features/model_tap.py)
   jb.csv       jitter-buffer stats sampled every 40 ms (incl. RTX requests and successes)
   decoder_events.csv  decoder warnings/errors with time
   rx_summary.json     end-of-run RTX counters
@@ -33,7 +37,11 @@ from gi.repository import GLib, Gst, GstRtp  # noqa: E402
 import numpy as np  # noqa: E402
 import cv2  # noqa: E402
 
+from ..data.framepack import FramePackWriter  # noqa: E402
+from ..features.pixel_quality import blockiness, laplacian_var  # noqa: E402
 from .synthetic import H, W, read_barcode  # noqa: E402
+
+TAP_SIZE = (448, 252)  # (W, H): same as the M1 training frames
 
 RTP_PER_FRAME = 90000 // 25
 PT, RTX_PT = 96, 97
@@ -42,7 +50,8 @@ RTX_CAPS = f"application/x-rtp,media=video,clock-rate=90000,encoding-name=RTX,pa
 
 
 def run(port: int, outdir: str, duration: float, jb_latency_ms: int = 100, synthetic: bool = True,
-        thumbs: bool = True, rtx: bool = True, rtcp_in: int | None = None, rtcp_out: int | None = None):
+        thumbs: bool = True, rtx: bool = True, rtcp_in: int | None = None, rtcp_out: int | None = None,
+        save_frames: bool = True, jpeg_quality: int = 90):
     Gst.init(None)
     os.makedirs(outdir, exist_ok=True)
     rtcp_in = rtcp_in or port + 1
@@ -107,7 +116,8 @@ def run(port: int, outdir: str, duration: float, jb_latency_ms: int = 100, synth
     ev_f = open(os.path.join(outdir, "decoder_events.csv"), "w", newline="")
     pk, fr, jbw, ev = csv.writer(pk_f), csv.writer(fr_f), csv.writer(jb_f), csv.writer(ev_f)
     pk.writerow(["arrival_s", "seq", "rtp_ts", "bytes", "pt", "ssrc", "osn"])
-    fr.writerow(["arrival_s", "pts_ns", "rtp_ts", "src_idx", "barcode_idx"])
+    fr.writerow(["arrival_s", "pts_ns", "rtp_ts", "src_idx", "barcode_idx", "blockiness", "lap_var"])
+    packw = FramePackWriter(os.path.join(outdir, "decoded")) if save_frames else None
     jbw.writerow(["t_s", "num_pushed", "num_lost", "num_late", "num_duplicates", "avg_jitter_ns",
                   "rtx_count", "rtx_success_count", "rtx_per_packet", "rtx_rtt_ns"])
     ev.writerow(["t_s", "type", "source", "message"])
@@ -155,16 +165,26 @@ def run(port: int, outdir: str, duration: float, jb_latency_ms: int = 100, synth
         now = time.monotonic() - t_ref
         rtp_ts = pts_to_rtp.pop(buf.pts, -1)
         ok, m = buf.map(Gst.MapFlags.READ)
-        bc = -1
+        bc, blk, lap = -1, np.nan, np.nan
         if ok:
             stride = len(m.data) // H
             img = np.ndarray((H, W, 4), np.uint8, m.data, strides=(stride, 4, 1))[..., :3]
             if synthetic:
                 bc = read_barcode(img)
+            grey = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            blk, lap = blockiness(grey), laplacian_var(grey)
             if thumbs:
-                thumbs_list.append(cv2.resize(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (160, 90), interpolation=cv2.INTER_AREA))
+                thumbs_list.append(cv2.resize(grey, (160, 90), interpolation=cv2.INTER_AREA))
+            if packw is not None:
+                small = cv2.resize(img, TAP_SIZE, interpolation=cv2.INTER_AREA)
+                okj, enc = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality])
+                packw.add(enc.tobytes())
             buf.unmap(m)
-        fr.writerow([f"{now:.6f}", buf.pts, rtp_ts, rtp_ts // RTP_PER_FRAME if rtp_ts >= 0 else -1, bc])
+        elif packw is not None:  # keep decoded.pack row-aligned with frames.csv even if mapping fails
+            okj, enc = cv2.imencode(".jpg", np.full((TAP_SIZE[1], TAP_SIZE[0], 3), 128, np.uint8))
+            packw.add(enc.tobytes())
+        fr.writerow([f"{now:.6f}", buf.pts, rtp_ts, rtp_ts // RTP_PER_FRAME if rtp_ts >= 0 else -1, bc,
+                     f"{blk:.4f}", f"{lap:.2f}"])
         return Gst.FlowReturn.OK
 
     pipe.get_by_name("sink").connect("new-sample", on_sample)
@@ -205,6 +225,8 @@ def run(port: int, outdir: str, duration: float, jb_latency_ms: int = 100, synth
     pipe.set_state(Gst.State.NULL)
     for f in (pk_f, fr_f, jb_f, ev_f):
         f.close()
+    if packw is not None:
+        packw.close()
     import json
     with open(os.path.join(outdir, "rx_summary.json"), "w") as fh:
         json.dump(summary, fh, indent=1)

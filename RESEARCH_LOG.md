@@ -327,3 +327,13 @@ M1 is code-complete and tested (13 data tests; 51 in total). It runs on real dat
 - Pilot (synthetic, 40 s per run, jitter buffer 100 ms): RTX cuts residual loss 3–5× where the round trip fits in the buffer (T2: 0.45 → 0.15 %; T4: 1.37 → 0.30 %; stale content T4 16.5 → 1.5 %). At T3 (≈180 ms) and T5 (≈650 ms) almost nothing is recovered and residual loss rises (T3 2.19 → 3.50 %) because retransmission timers declare jitter-delayed packets lost early. Larger buffers: modest gain at T3 (400 ms); retransmission storm at T5 (1,300 ms; 14,555 retransmissions).
 - Open author decision recorded in pipeline-spec §9 (recommended: keep the pre-registered configuration).
 - Tests: 4 new (RTX features, scheduled display, live RTX integration), 87 in total.
+
+## 2026-12-05 — P2.4 feature extraction completed
+
+- Model tap: the receiver now stores every decoded frame (448×252 JPEG) and logs full-resolution blockiness and Laplacian variance per frame. `model_taps` maps 1-fps steps to display ticks and keeps both the shown and the due frame index for the label join.
+- V0 (`msp`, `entropy`, `margin`, `change_rate_W`, `run_len`, `kl_prev`, `ens_disagree`) with NLL temperature scaling.
+- V1 completed: NIQE with a pristine model fitted on clean decoded frames (domain-specific, training data only), Farnebäck flow magnitude and warping residual, `feat_drift`, and the cross-fitted MobileNetV3-Small `q2err` predictor. A test caught near-constant q2err outputs (BN momentum 0.01 after short training); BN statistics are now recomputed after training.
+- `assemble.step_table` builds one row per step; monitor inputs are selected by prefix; standardisation is fitted on training folds with carry-forward and missing indicators. Leakage rules 1–5 have tests (signatures take no manifest or condition, causality by truncation, keys never features, folds disjoint).
+- Live demo (T0 and T4, RTX on, 30 s): N1/N2 respond clearly at T4, while pixel features barely move because RTX keeps damage from reaching the pixels.
+- `e2e_delay_ms` is excluded from features until the receiver can compute it without the sender manifest (RTCP SR clock mapping).
+- Tests: 13 new, 100 in total.
